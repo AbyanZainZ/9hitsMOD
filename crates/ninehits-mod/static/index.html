@@ -210,10 +210,65 @@
     border-radius: var(--radius-md);
     background: var(--bg);
   }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 680px; }
-  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--divider); vertical-align: middle; }
-  th { position: sticky; top: 0; background: var(--elevated); color: var(--muted); font-weight: 600; z-index: 1; }
-  tr:hover td { background: rgba(255, 255, 255, 0.025); }
+  table { width: max-content; min-width: 100%; border-collapse: collapse; font-size: 13px; table-layout: fixed; }
+  th, td {
+    text-align: left;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--divider);
+    border-right: 1px solid var(--divider);
+    vertical-align: middle;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  th:last-child, td:last-child { border-right: none; }
+  th { position: sticky; top: 0; background: var(--elevated); color: var(--muted); font-weight: 600; z-index: 2; padding: 0; user-select: none; }
+  tr:hover td { background: rgba(255, 255, 255, 0.03); }
+
+  .th-inner { position: relative; display: flex; align-items: center; width: 100%; min-height: 34px; }
+  .th-static { display: block; width: 100%; padding: 7px 10px; }
+  button.th-sort {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    width: 100%;
+    min-height: 34px;
+    padding: 7px 12px 7px 10px;
+    background: transparent;
+    border: none;
+    color: var(--muted);
+    font: inherit;
+    font-weight: 600;
+    text-align: left;
+  }
+  button.th-sort:hover { color: var(--text); background: rgba(255, 255, 255, 0.04); }
+  button.th-sort[data-active="true"] { color: var(--text); }
+  .sort-ind { font-size: 10px; color: var(--accent); flex-shrink: 0; }
+
+  .col-resizer {
+    position: absolute;
+    top: 0;
+    right: -3px;
+    width: 7px;
+    height: 100%;
+    cursor: col-resize;
+    z-index: 3;
+    touch-action: none;
+  }
+  .col-resizer:hover::after, .col-resizer.dragging::after {
+    content: "";
+    position: absolute;
+    left: 3px;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    background: var(--accent);
+  }
+
+  td.num { text-align: right; }
+  td.num-hits { text-align: right; color: var(--accent); font-weight: 600; }
+  td.num-points { text-align: right; color: var(--ok-text); font-weight: 600; }
 
   .badge {
     display: inline-block;
@@ -407,9 +462,19 @@
     </div>
 
     <div class="table-wrap">
-      <table>
+      <table id="tbl-tunnels-table">
         <thead>
-          <tr><th>Port</th><th>Protocol</th><th>Label</th><th>Status</th><th>Exit IP</th><th>Type</th><th>Country / ISP</th><th>Latency</th><th>Action</th></tr>
+          <tr>
+            <th style="width:74px" aria-sort="ascending"><div class="th-inner"><button type="button" class="th-sort" data-sort="assigned_port" data-active="true" onclick="toggleTunnelSort('assigned_port')"><span>Port</span><span class="sort-ind" id="tsort-assigned_port">&#9650;</span></button></div></th>
+            <th style="width:108px"><div class="th-inner"><button type="button" class="th-sort" data-sort="protocol" onclick="toggleTunnelSort('protocol')"><span>Protocol</span><span class="sort-ind" id="tsort-protocol"></span></button></div></th>
+            <th style="width:210px"><div class="th-inner"><button type="button" class="th-sort" data-sort="label" onclick="toggleTunnelSort('label')"><span>Label</span><span class="sort-ind" id="tsort-label"></span></button></div></th>
+            <th style="width:110px"><div class="th-inner"><button type="button" class="th-sort" data-sort="status" onclick="toggleTunnelSort('status')"><span>Status</span><span class="sort-ind" id="tsort-status"></span></button></div></th>
+            <th style="width:138px"><div class="th-inner"><button type="button" class="th-sort" data-sort="exit_ip" onclick="toggleTunnelSort('exit_ip')"><span>Exit IP</span><span class="sort-ind" id="tsort-exit_ip"></span></button></div></th>
+            <th style="width:110px"><div class="th-inner"><button type="button" class="th-sort" data-sort="ip_type" onclick="toggleTunnelSort('ip_type')"><span>Type</span><span class="sort-ind" id="tsort-ip_type"></span></button></div></th>
+            <th style="width:210px"><div class="th-inner"><button type="button" class="th-sort" data-sort="country_code" onclick="toggleTunnelSort('country_code')"><span>Country / ISP</span><span class="sort-ind" id="tsort-country_code"></span></button></div></th>
+            <th style="width:92px"><div class="th-inner"><button type="button" class="th-sort" data-sort="latency_ms" onclick="toggleTunnelSort('latency_ms')"><span>Latency</span><span class="sort-ind" id="tsort-latency_ms"></span></button></div></th>
+            <th style="width:86px"><div class="th-inner"><span class="th-static">Action</span></div></th>
+          </tr>
         </thead>
         <tbody id="tbl-tunnels">
           <tr><td colspan="9"><div class="empty-state"><strong>Loading tunnels...</strong>Fetching current tunnel state from daemon.</div></td></tr>
@@ -447,8 +512,18 @@
     </div>
 
     <div class="table-wrap" style="max-height:400px;">
-      <table>
-        <thead><tr><th>Protocol</th><th>Label</th><th>Result</th><th>Exit IP</th><th>Type</th><th>Country / ISP</th><th>Latency</th></tr></thead>
+      <table id="tbl-checker-table">
+        <thead>
+          <tr>
+            <th style="width:105px"><div class="th-inner"><span class="th-static">Protocol</span></div></th>
+            <th style="width:220px"><div class="th-inner"><span class="th-static">Label</span></div></th>
+            <th style="width:130px"><div class="th-inner"><span class="th-static">Result</span></div></th>
+            <th style="width:138px"><div class="th-inner"><span class="th-static">Exit IP</span></div></th>
+            <th style="width:110px"><div class="th-inner"><span class="th-static">Type</span></div></th>
+            <th style="width:210px"><div class="th-inner"><span class="th-static">Country / ISP</span></div></th>
+            <th style="width:86px"><div class="th-inner"><span class="th-static">Latency</span></div></th>
+          </tr>
+        </thead>
         <tbody id="tbl-checker">
           <tr><td colspan="7"><div class="empty-state"><strong>No check results yet</strong>Upload Omni_Xray_AllPools_4.zip or paste configs above to probe them before adding.</div></td></tr>
         </tbody>
@@ -477,17 +552,32 @@
       <label class="field-inline"><input type="checkbox" id="sync-only-res" /> Residential / Mobile only</label>
       <label class="field-inline"><input type="checkbox" id="sync-dedupe" checked /> Dedupe Exit IP (1 IP = 1 session)</label>
       <label class="field-inline" for="sync-max">Max sessions <input id="sync-max" type="number" min="0" value="0" style="width:80px;" /></label>
+      <div class="toolbar-end">
+        <label class="field-inline" for="nh-search">Search <input id="nh-search" type="text" placeholder="ID, proxy, IP, status..." oninput="render9HitsSessions()" style="width:200px;" /></label>
+      </div>
     </div>
 
     <div id="nh-status-box" class="nh-summary">
       <span class="subtitle">Loading 9Hits Viewer status...</span>
     </div>
 
-    <div class="table-wrap" style="max-height:420px;">
-      <table>
-        <thead><tr><th>ID</th><th>Note</th><th>Proxy</th><th>Client IP</th><th>Quality</th><th>Hits</th><th>Points</th><th>Status</th></tr></thead>
+    <div class="table-wrap" style="max-height:460px;">
+      <table id="tbl-nh-table">
+        <thead>
+          <tr>
+            <th style="width:46px"><div class="th-inner"><span class="th-static">#</span></div></th>
+            <th style="width:124px"><div class="th-inner"><button type="button" class="th-sort" data-sort="id" onclick="toggleNhSort('id')"><span>ID</span><span class="sort-ind" id="nsort-id"></span></button></div></th>
+            <th style="width:105px"><div class="th-inner"><button type="button" class="th-sort" data-sort="note" onclick="toggleNhSort('note')"><span>Note</span><span class="sort-ind" id="nsort-note"></span></button></div></th>
+            <th style="width:170px"><div class="th-inner"><button type="button" class="th-sort" data-sort="proxy" onclick="toggleNhSort('proxy')"><span>Proxy</span><span class="sort-ind" id="nsort-proxy"></span></button></div></th>
+            <th style="width:170px"><div class="th-inner"><button type="button" class="th-sort" data-sort="client" onclick="toggleNhSort('client')"><span>Client</span><span class="sort-ind" id="nsort-client"></span></button></div></th>
+            <th style="width:86px"><div class="th-inner"><button type="button" class="th-sort" data-sort="quality" onclick="toggleNhSort('quality')"><span>Quality</span><span class="sort-ind" id="nsort-quality"></span></button></div></th>
+            <th style="width:76px" aria-sort="descending"><div class="th-inner"><button type="button" class="th-sort" data-sort="hits" data-active="true" onclick="toggleNhSort('hits')"><span>Hits</span><span class="sort-ind" id="nsort-hits">&#9660;</span></button></div></th>
+            <th style="width:96px"><div class="th-inner"><button type="button" class="th-sort" data-sort="points" onclick="toggleNhSort('points')"><span>Points</span><span class="sort-ind" id="nsort-points"></span></button></div></th>
+            <th style="width:270px"><div class="th-inner"><button type="button" class="th-sort" data-sort="status" onclick="toggleNhSort('status')"><span>Status</span><span class="sort-ind" id="nsort-status"></span></button></div></th>
+          </tr>
+        </thead>
         <tbody id="tbl-nh">
-          <tr><td colspan="8"><div class="empty-state"><strong>Waiting for 9Hits status</strong>Open this tab with 9Hits Local API enabled on port 37288.</div></td></tr>
+          <tr><td colspan="9"><div class="empty-state"><strong>Waiting for 9Hits status</strong>Open this tab with 9Hits Local API enabled on port 37288.</div></td></tr>
         </tbody>
       </table>
     </div>
@@ -544,7 +634,9 @@
 <div id="toast-stack" role="status" aria-live="polite"></div>
 
 <script>
-const STATE = { tunnels: [], sys: null, logs: [] };
+const STATE = { tunnels: [], nhSessions: [], sys: null, logs: [] };
+let TUNNEL_SORT = { col: 'assigned_port', dir: 'asc' };
+let NH_SORT = { col: 'hits', dir: 'desc' };
 let FULL_CFG = {};
 let ACTIVE_TAB = localStorage.getItem('nhm_active_tab') || 'tunnels';
 let NH_LIVE_ENABLED = true;
@@ -732,6 +824,24 @@ function resetTunnelFilters() {
   renderTunnels();
 }
 
+function toggleTunnelSort(col) {
+  if (TUNNEL_SORT.col === col) {
+    TUNNEL_SORT.dir = TUNNEL_SORT.dir === 'asc' ? 'desc' : 'asc';
+  } else {
+    TUNNEL_SORT.col = col;
+    TUNNEL_SORT.dir = col === 'latency_ms' || col === 'assigned_port' ? 'asc' : 'asc';
+  }
+  document.querySelectorAll('#tbl-tunnels-table .th-sort').forEach(b => {
+    const k = b.getAttribute('data-sort');
+    const ind = document.getElementById('tsort-' + k);
+    const active = k === TUNNEL_SORT.col;
+    b.setAttribute('data-active', String(active));
+    b.closest('th').setAttribute('aria-sort', active ? (TUNNEL_SORT.dir === 'asc' ? 'ascending' : 'descending') : 'none');
+    if (ind) ind.innerHTML = active ? (TUNNEL_SORT.dir === 'asc' ? '&#9650;' : '&#9660;') : '';
+  });
+  renderTunnels();
+}
+
 function renderTunnels() {
   const q = (document.getElementById('flt-q').value || '').trim().toLowerCase();
   const st = document.getElementById('flt-st').value;
@@ -746,6 +856,19 @@ function renderTunnels() {
     if (ipType === 'dc' && !/hosting|dc/i.test(t.ip_type || '')) return false;
     if (q && !(`${t.protocol} ${t.label} ${t.exit_ip} ${t.assigned_port} ${t.isp}`).toLowerCase().includes(q)) return false;
     return true;
+  });
+
+  const mult = TUNNEL_SORT.dir === 'asc' ? 1 : -1;
+  const col = TUNNEL_SORT.col;
+  filtered.sort((a, b) => {
+    if (col === 'assigned_port' || col === 'latency_ms') {
+      const av = Number(a[col] || (col === 'latency_ms' ? 999999 : 0));
+      const bv = Number(b[col] || (col === 'latency_ms' ? 999999 : 0));
+      return (av - bv) * mult;
+    }
+    const as = String(a[col] || '').toLowerCase();
+    const bs = String(b[col] || '').toLowerCase();
+    return as.localeCompare(bs) * mult;
   });
 
   const shown = filtered.slice(0, 300);
@@ -765,12 +888,12 @@ function renderTunnels() {
     <tr>
       <td class="mono"><strong>${t.assigned_port}</strong></td>
       <td>${escapeHtml(t.protocol)}</td>
-      <td>${escapeHtml(t.label).slice(0, 40)}</td>
+      <td title="${escapeHtml(t.label)}">${escapeHtml(t.label)}</td>
       <td><span class="badge ${statusBadgeClass(t.status)}">${escapeHtml(t.status)}</span></td>
       <td class="mono">${escapeHtml(t.exit_ip || '-')}</td>
       <td>${escapeHtml(t.ip_type || '-')}</td>
-      <td>${escapeHtml(t.country_code || '')} ${escapeHtml(t.isp || '').slice(0, 28)}</td>
-      <td class="mono">${t.latency_ms ? t.latency_ms + ' ms' : '-'}</td>
+      <td title="${escapeHtml(t.isp || '')}">${escapeHtml(t.country_code || '')} ${escapeHtml(t.isp || '')}</td>
+      <td class="mono num">${t.latency_ms ? t.latency_ms + ' ms' : '-'}</td>
       <td><button type="button" class="btn btn-sm btn-danger" aria-label="Delete tunnel port ${t.assigned_port}" onclick="runButtonAction(this, '...', () => delTunnel('${escapeHtml(t.id)}'))">Delete</button></td>
     </tr>
   `).join('');
@@ -935,6 +1058,89 @@ function schedule9HitsPoll() {
   }, 2000);
 }
 
+function toggleNhSort(col) {
+  if (NH_SORT.col === col) {
+    NH_SORT.dir = NH_SORT.dir === 'asc' ? 'desc' : 'asc';
+  } else {
+    NH_SORT.col = col;
+    NH_SORT.dir = (col === 'hits' || col === 'points' || col === 'quality') ? 'desc' : 'asc';
+  }
+  document.querySelectorAll('#tbl-nh-table .th-sort').forEach(b => {
+    const k = b.getAttribute('data-sort');
+    const ind = document.getElementById('nsort-' + k);
+    const active = k === NH_SORT.col;
+    b.setAttribute('data-active', String(active));
+    b.closest('th').setAttribute('aria-sort', active ? (NH_SORT.dir === 'asc' ? 'ascending' : 'descending') : 'none');
+    if (ind) ind.innerHTML = active ? (NH_SORT.dir === 'asc' ? '&#9650;' : '&#9660;') : '';
+  });
+  render9HitsSessions();
+}
+
+function nhSessionVal(s, col) {
+  switch (col) {
+    case 'id': return String(s.id || '');
+    case 'note': return String(s.note || '');
+    case 'proxy': return `${s.proxy?.type || ''};${s.proxy?.server || ''}`;
+    case 'client': return s.client?.ip ? `${s.client.ip} - ${s.client.country || ''}` : '';
+    case 'quality': return Number(s.quality?.earnRate ?? -1);
+    case 'hits': return Number(s.hits || 0);
+    case 'points': return Number(s.points || 0);
+    case 'status': return String(s.status || '');
+    default: return '';
+  }
+}
+
+function render9HitsSessions() {
+  const tbody = document.getElementById('tbl-nh');
+  const sessions = STATE.nhSessions || [];
+  if (!sessions.length) {
+    tbody.innerHTML = `<tr><td colspan="9"><div class="empty-state"><strong>No 9Hits sessions yet</strong>Click "Sync 1:1 LIVE Tunnels to 9Hits" above to push your active tunnels.</div></td></tr>`;
+    return;
+  }
+
+  const q = (document.getElementById('nh-search')?.value || '').trim().toLowerCase();
+  const list = sessions.filter(s => {
+    if (!q) return true;
+    const hay = `${s.id} ${s.note || ''} ${s.proxy?.type || ''} ${s.proxy?.server || ''} ${s.client?.ip || ''} ${s.client?.country || ''} ${s.status || ''}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  const mult = NH_SORT.dir === 'asc' ? 1 : -1;
+  const col = NH_SORT.col;
+  list.sort((a, b) => {
+    const av = nhSessionVal(a, col);
+    const bv = nhSessionVal(b, col);
+    if (typeof av === 'number' && typeof bv === 'number') {
+      return (av - bv) * mult;
+    }
+    return String(av).localeCompare(String(bv)) * mult;
+  });
+
+  if (!list.length) {
+    tbody.innerHTML = `<tr><td colspan="9"><div class="empty-state"><strong>No sessions match your search</strong>Clear the search box to see all ${sessions.length} sessions.</div></td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = list.slice(0, 400).map((s, idx) => {
+    const qRate = s.quality && s.quality.earnRate !== undefined ? `x${s.quality.earnRate}` : '?';
+    const clientStr = s.client?.ip ? `${s.client.ip} - ${s.client.country || ''}` : '...';
+    const proxyStr = `${s.proxy?.type || ''};${s.proxy?.server || ''}`;
+    return `
+      <tr>
+        <td class="mono num" style="color:var(--muted)">${idx + 1}</td>
+        <td class="mono">${escapeHtml(s.id)}</td>
+        <td>${escapeHtml(s.note || '-')}</td>
+        <td class="mono" title="${escapeHtml(proxyStr)}">${escapeHtml(proxyStr)}</td>
+        <td class="mono" title="${escapeHtml(clientStr)}">${escapeHtml(clientStr)}</td>
+        <td class="mono">${escapeHtml(qRate)}</td>
+        <td class="mono num-hits">${s.hits || 0}</td>
+        <td class="mono num-points">${fmtPoints(s.points || 0)}</td>
+        <td title="${escapeHtml(s.status || '')}"><span class="badge ${nhSessionBadge(s.status)}">${escapeHtml(s.status || '-')}</span></td>
+      </tr>
+    `;
+  }).join('');
+}
+
 async function load9HitsStatus(manual) {
   if (NH_IN_FLIGHT) return;
   NH_IN_FLIGHT = true;
@@ -943,14 +1149,15 @@ async function load9HitsStatus(manual) {
     const box = document.getElementById('nh-status-box');
     const tbody = document.getElementById('tbl-nh');
     if (!j.connected) {
+      STATE.nhSessions = [];
       box.innerHTML = `<div style="display:flex;align-items:center;gap:8px;"><span class="status-dot warn" aria-hidden="true"></span><span><strong>Disconnected:</strong> ${escapeHtml(j.error)} (${escapeHtml(j.api_url)})</span></div>`;
-      tbody.innerHTML = `<tr><td colspan="8"><div class="empty-state"><strong>9Hits Viewer API not connected</strong>Enable Local API in 9Hits Viewer Settings and paste the 32-hex key in Settings.</div></td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="9"><div class="empty-state"><strong>9Hits Viewer API not connected</strong>Enable Local API in 9Hits Viewer Settings and paste the 32-hex key in Settings.</div></td></tr>`;
       return;
     }
 
     NH_LAST_SYNC_AT = Date.now();
     const v = j.viewer || {};
-    const sessions = j.sessions || [];
+    STATE.nhSessions = j.sessions || [];
     const pts = fmtPoints(v.points || 0);
     box.innerHTML = `
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -964,27 +1171,7 @@ async function load9HitsStatus(manual) {
       <span class="subtitle mono" id="nh-updated-at">Updated just now</span>
     `;
 
-    if (!sessions.length) {
-      tbody.innerHTML = `<tr><td colspan="8"><div class="empty-state"><strong>No 9Hits sessions yet</strong>Click "Sync 1:1 LIVE Tunnels to 9Hits" above to push your active tunnels.</div></td></tr>`;
-      return;
-    }
-
-    tbody.innerHTML = sessions.slice(0, 300).map(s => {
-      const qRate = s.quality && s.quality.earnRate !== undefined ? `x${s.quality.earnRate}` : '-';
-      const clientStr = s.client?.ip ? `${s.client.ip} (${s.client.country || ''})` : '-';
-      return `
-        <tr>
-          <td class="mono">${escapeHtml(s.id)}</td>
-          <td>${escapeHtml(s.note || '-')}</td>
-          <td class="mono">${escapeHtml(s.proxy?.type || '')};${escapeHtml(s.proxy?.server || '')}</td>
-          <td class="mono">${escapeHtml(clientStr)}</td>
-          <td class="mono">${escapeHtml(qRate)}</td>
-          <td class="mono">${s.hits || 0}</td>
-          <td class="mono">${fmtPoints(s.points || 0)}</td>
-          <td><span class="badge ${nhSessionBadge(s.status)}">${escapeHtml(s.status || '-')}</span></td>
-        </tr>
-      `;
-    }).join('');
+    render9HitsSessions();
     if (manual) showToast('9Hits status refreshed.', 'ok');
   } catch (err) {
     if (manual) showToast(err.message, 'err');
@@ -1062,7 +1249,62 @@ async function saveSettings() {
   showToast('Settings saved.', 'ok');
 }
 
+function initResizableTable(tableId) {
+  const table = document.getElementById(tableId);
+  if (!table) return;
+  const headers = Array.from(table.querySelectorAll('thead th'));
+  const storageKey = 'nhm_colw_' + tableId;
+  const defaultWidths = headers.map(th => th.style.width || (Math.round(th.getBoundingClientRect().width) + 'px'));
+
+  try {
+    const saved = JSON.parse(localStorage.getItem(storageKey) || 'null');
+    if (Array.isArray(saved) && saved.length === headers.length) {
+      headers.forEach((th, i) => { if (saved[i]) th.style.width = saved[i]; });
+    }
+  } catch (_) {}
+
+  headers.forEach((th, idx) => {
+    const inner = th.querySelector('.th-inner');
+    if (!inner || inner.querySelector('.col-resizer')) return;
+    const handle = document.createElement('div');
+    handle.className = 'col-resizer';
+    handle.title = 'Drag to resize column (double-click to reset)';
+    handle.addEventListener('click', e => e.stopPropagation());
+    handle.addEventListener('dblclick', e => {
+      e.stopPropagation();
+      headers.forEach((h, i) => { h.style.width = defaultWidths[i]; });
+      localStorage.removeItem(storageKey);
+    });
+    handle.addEventListener('pointerdown', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      const startX = e.clientX;
+      const startW = th.getBoundingClientRect().width;
+      handle.classList.add('dragging');
+      handle.setPointerCapture(e.pointerId);
+
+      const onMove = ev => {
+        const nextW = Math.max(44, Math.round(startW + (ev.clientX - startX)));
+        th.style.width = nextW + 'px';
+      };
+      const onUp = () => {
+        handle.classList.remove('dragging');
+        handle.removeEventListener('pointermove', onMove);
+        handle.removeEventListener('pointerup', onUp);
+        const widths = headers.map(h => h.style.width || (Math.round(h.getBoundingClientRect().width) + 'px'));
+        localStorage.setItem(storageKey, JSON.stringify(widths));
+      };
+      handle.addEventListener('pointermove', onMove);
+      handle.addEventListener('pointerup', onUp);
+    });
+    inner.appendChild(handle);
+  });
+}
+
 (async function init() {
+  initResizableTable('tbl-tunnels-table');
+  initResizableTable('tbl-checker-table');
+  initResizableTable('tbl-nh-table');
   await refreshState();
   loadSettings().catch(() => {});
   pollCheckerOnce();
