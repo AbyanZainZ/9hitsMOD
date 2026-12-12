@@ -593,6 +593,17 @@ fn spawn_wireproxy_process(wp_bin: &Path, conf_path: &Path) -> std::io::Result<C
 
 pub type ShardEntries = Vec<(u16, String)>;
 
+pub fn filter_shard_entries(
+    entries: &[(u16, String)],
+    allowed_ports: &HashSet<u16>,
+) -> Vec<(u16, String)> {
+    entries
+        .iter()
+        .filter(|(p, _)| allowed_ports.contains(p))
+        .cloned()
+        .collect()
+}
+
 /// Validates a multiplexed Xray config with `xray run -test -c` and quarantines any
 /// individual `tag out-<port>` rejected by Xray so one bad node never poisons a shard.
 pub fn build_verified_xray_shard(
@@ -840,37 +851,17 @@ pub async fn start_all_tunnels(shared: &SharedEngine) -> Result<usize, String> {
     Ok(count)
 }
 
-pub async fn start_missing_tunnels(shared: &SharedEngine) -> Result<usize, String> {
-    let (base_dir, work_dir, cfg, missing) = {
-        let mut st = shared.write().await;
-        let active = st.active_ports_set();
-        let missing: Vec<TunnelRecord> = st
-            .tunnels
-            .iter()
-            .filter(|t| !active.contains(&t.assigned_port))
-            .cloned()
-            .collect();
-        if missing.is_empty() {
-            return Ok(0);
-        }
-        st.desired_running = true;
-        st.config.tunnels_auto_resume = true;
-        st.save_cfg();
-        let _ = fs::create_dir_all(&st.work_dir);
-        let missing_ports: HashSet<u16> = missing.iter().map(|t| t.assigned_port).collect();
-        for t in &mut st.tunnels {
-            if missing_ports.contains(&t.assigned_port) {
-                t.status = "STARTING".to_string();
-                t.last_error.clear();
-            }
-        }
-        st.save_store();
-        (st.base_dir.clone(), st.work_dir.clone(), st.config.clone(), missing)
-    };
-
+async fn spawn_incremental_tunnels(
+    shared: &SharedEngine,
+    base_dir: &Path,
+    work_dir: &Path,
+    cfg: &AppConfig,
+    missing: Vec<TunnelRecord>,
+    log_fn: impl FnOnce(usize) -> String,
+) -> Result<usize, String> {
     let missing_ports: HashSet<u16> = missing.iter().map(|t| t.assigned_port).collect();
-    let xray_bin = find_binary(&base_dir, "xray");
-    let wp_bin = find_binary(&base_dir, "wireproxy");
+    let xray_bin = find_binary(base_dir, "xray");
+    let wp_bin = find_binary(base_dir, "wireproxy");
 
     let mut xray_entries: Vec<(u16, String)> = Vec::new();
     let mut wg_items: Vec<TunnelRecord> = Vec::new();
@@ -1014,7 +1005,271 @@ pub async fn start_missing_tunnels(shared: &SharedEngine) -> Result<usize, Strin
             }
         }
         st.save_store();
-        st.push_log(format!("[ENGINE] Hot-started {count} new local SOCKS5 port(s)"));
+        st.push_log(log_fn(count));
+    }
+    Ok(count)
+}
+
+pub async fn start_missing_tunnels(shared: &SharedEngine) -> Result<usize, String> {
+    let (base_dir, work_dir, cfg, missing) = {
+        let mut st = shared.write().await;
+        let active = st.active_ports_set();
+        let missing: Vec<TunnelRecord> = st
+            .tunnels
+            .iter()
+            .filter(|t| !active.contains(&t.assigned_port))
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            return Ok(0);
+        }
+        st.desired_running = true;
+        st.config.tunnels_auto_resume = true;
+        st.save_cfg();
+        let _ = fs::create_dir_all(&st.work_dir);
+        let missing_ports: HashSet<u16> = missing.iter().map(|t| t.assigned_port).collect();
+        for t in &mut st.tunnels {
+            if missing_ports.contains(&t.assigned_port) {
+                t.status = "STARTING".to_string();
+                t.last_error.clear();
+            }
+        }
+        st.save_store();
+        (st.base_dir.clone(), st.work_dir.clone(), st.config.clone(), missing)
+    };
+
+    spawn_incremental_tunnels(shared, &base_dir, &work_dir, &cfg, missing, |count| {
+        format!("[ENGINE] Hot-started {count} new local SOCKS5 port(s)")
+    })
+    .await
+}
+
+pub async fn reconcile_xray_shards(shared: &SharedEngine) -> usize {
+    let (base_dir, cfg, to_respawn, pruned_ports) = {
+        let mut st = shared.write().await;
+        let allowed_ports: HashSet<u16> = st
+            .tunnels
+            .iter()
+            .filter(|t| t.status != "STOPPED" && t.protocol != "WireGuard")
+            .map(|t| t.assigned_port)
+            .collect();
+
+        let old_shards = std::mem::take(&mut st.xray_shards);
+        let mut kept_shards = Vec::with_capacity(old_shards.len());
+        let mut to_respawn: Vec<(String, PathBuf, ShardEntries)> = Vec::new();
+        let mut pruned_ports = 0usize;
+
+        for mut shard in old_shards {
+            let kept = filter_shard_entries(&shard.entries, &allowed_ports);
+            if kept.len() == shard.entries.len() {
+                kept_shards.push(shard);
+                continue;
+            }
+            let _ = shard.child.kill();
+            let _ = shard.child.wait();
+            let _ = fs::remove_file(&shard.conf_path);
+            pruned_ports += shard.entries.len().saturating_sub(kept.len());
+            if !kept.is_empty() {
+                to_respawn.push((shard.shard_id, shard.conf_path, kept));
+            }
+        }
+        st.xray_shards = kept_shards;
+
+        if to_respawn.is_empty() {
+            if pruned_ports > 0 {
+                st.push_log(format!(
+                    "[ENGINE] Reconciled Xray shards: closed {pruned_ports} orphan/stopped port(s)"
+                ));
+            }
+            return pruned_ports;
+        }
+        (st.base_dir.clone(), st.config.clone(), to_respawn, pruned_ports)
+    };
+
+    let xray_bin = find_binary(&base_dir, "xray");
+    let mut respawned: Vec<ManagedXrayShard> = Vec::new();
+    let mut log_msgs: Vec<String> = Vec::new();
+
+    if let Some(xb) = xray_bin.as_ref() {
+        for (shard_id, conf_path, kept) in to_respawn {
+            let (valid_chunk, rejected) = build_verified_xray_shard(
+                xb,
+                &conf_path,
+                &kept,
+                &cfg.bind_host,
+                &cfg.proxy_user,
+                &cfg.proxy_pass,
+            );
+            for (p, rsn) in &rejected {
+                log_msgs.push(format!("[XRAY] Quarantined port {p}: {rsn}"));
+            }
+            if valid_chunk.is_empty() {
+                continue;
+            }
+            match spawn_xray_process(xb, &conf_path) {
+                Ok(child) => {
+                    let first_port = valid_chunk[0].0;
+                    let _ = wait_port_open(&cfg.bind_host, first_port, 5).await;
+                    respawned.push(ManagedXrayShard {
+                        shard_id,
+                        conf_path,
+                        entries: valid_chunk,
+                        child,
+                        backoff_idx: 0,
+                        next_retry_at: None,
+                    });
+                }
+                Err(e) => {
+                    log_msgs.push(format!("[XRAY] Spawn error shard {shard_id}: {e}"));
+                }
+            }
+        }
+    } else {
+        log_msgs.push("[ERROR] xray binary missing in bin/ during reconcile".to_string());
+    }
+
+    let mut st = shared.write().await;
+    st.xray_shards.extend(respawned);
+    for msg in log_msgs {
+        st.push_log(msg);
+    }
+    if pruned_ports > 0 {
+        st.push_log(format!(
+            "[ENGINE] Reconciled Xray shards: closed {pruned_ports} orphan/stopped port(s)"
+        ));
+    }
+    pruned_ports
+}
+
+pub async fn start_tunnels_by_ids(shared: &SharedEngine, ids: &[String]) -> Result<usize, String> {
+    let id_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    if id_set.is_empty() {
+        return Ok(0);
+    }
+
+    let (base_dir, work_dir, cfg, missing, already_live) = {
+        let mut st = shared.write().await;
+        let active = st.active_ports_set();
+        let mut missing: Vec<TunnelRecord> = Vec::new();
+        let mut already_live = 0usize;
+        let mut store_dirty = false;
+
+        for t in &mut st.tunnels {
+            if !id_set.contains(t.id.as_str()) {
+                continue;
+            }
+            if active.contains(&t.assigned_port) {
+                already_live += 1;
+                if t.status != "LIVE" || !t.last_error.is_empty() {
+                    t.status = "LIVE".to_string();
+                    t.last_error.clear();
+                    store_dirty = true;
+                }
+            } else {
+                missing.push(t.clone());
+            }
+        }
+
+        if missing.is_empty() {
+            if store_dirty {
+                st.save_store();
+            }
+            return Ok(already_live);
+        }
+
+        st.desired_running = true;
+        st.config.tunnels_auto_resume = true;
+        st.save_cfg();
+        let _ = fs::create_dir_all(&st.work_dir);
+        let missing_ports: HashSet<u16> = missing.iter().map(|t| t.assigned_port).collect();
+        for t in &mut st.tunnels {
+            if missing_ports.contains(&t.assigned_port) {
+                t.status = "STARTING".to_string();
+                t.last_error.clear();
+            }
+        }
+        st.save_store();
+        (
+            st.base_dir.clone(),
+            st.work_dir.clone(),
+            st.config.clone(),
+            missing,
+            already_live,
+        )
+    };
+
+    let started = spawn_incremental_tunnels(shared, &base_dir, &work_dir, &cfg, missing, |n| {
+        format!("[ENGINE] Started {} selected tunnel(s)", already_live + n)
+    })
+    .await?;
+    Ok(already_live + started)
+}
+
+pub async fn stop_tunnels_by_ids(shared: &SharedEngine, ids: &[String]) -> Result<usize, String> {
+    let id_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    if id_set.is_empty() {
+        return Ok(0);
+    }
+
+    let count = {
+        let mut st = shared.write().await;
+        let mut matched_ids: Vec<String> = Vec::new();
+        for t in &mut st.tunnels {
+            if id_set.contains(t.id.as_str()) {
+                t.status = "STOPPED".to_string();
+                t.last_error.clear();
+                matched_ids.push(t.id.clone());
+            }
+        }
+        for id in &matched_ids {
+            if let Some(mut wp) = st.wireproxies.remove(id) {
+                let _ = wp.child.kill();
+                let _ = wp.child.wait();
+                let _ = fs::remove_file(&wp.conf_path);
+            }
+        }
+        if !matched_ids.is_empty() {
+            st.save_store();
+        }
+        matched_ids.len()
+    };
+
+    reconcile_xray_shards(shared).await;
+    {
+        let mut st = shared.write().await;
+        st.push_log(format!("[ENGINE] Stopped {count} tunnel(s)"));
+    }
+    Ok(count)
+}
+
+pub async fn delete_tunnels_by_ids(shared: &SharedEngine, ids: &[String]) -> Result<usize, String> {
+    let id_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    if id_set.is_empty() {
+        return Ok(0);
+    }
+
+    let count = {
+        let mut st = shared.write().await;
+        for id in &id_set {
+            if let Some(mut wp) = st.wireproxies.remove(*id) {
+                let _ = wp.child.kill();
+                let _ = wp.child.wait();
+                let _ = fs::remove_file(&wp.conf_path);
+            }
+        }
+        let before = st.tunnels.len();
+        st.tunnels.retain(|t| !id_set.contains(t.id.as_str()));
+        let removed = before.saturating_sub(st.tunnels.len());
+        if removed > 0 {
+            st.save_store();
+        }
+        removed
+    };
+
+    reconcile_xray_shards(shared).await;
+    {
+        let mut st = shared.write().await;
+        st.push_log(format!("[ENGINE] Deleted {count} tunnel(s)"));
     }
     Ok(count)
 }
@@ -1300,5 +1555,33 @@ pub async fn supervisor_tick(shared: &SharedEngine) {
     }
     for m in log_msgs {
         st.push_log(m);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filter_shard_entries_keeps_allowed_and_drops_orphans() {
+        let entries = vec![
+            (10801, "vless://a".to_string()),
+            (10802, "vless://b".to_string()),
+            (10803, "vmess://c".to_string()),
+            (10804, "trojan://d".to_string()),
+        ];
+        let allowed: HashSet<u16> = [10801, 10803].into_iter().collect();
+
+        let kept = filter_shard_entries(&entries, &allowed);
+        assert_eq!(
+            kept,
+            vec![
+                (10801, "vless://a".to_string()),
+                (10803, "vmess://c".to_string()),
+            ]
+        );
+
+        let empty_allowed = HashSet::new();
+        assert!(filter_shard_entries(&entries, &empty_allowed).is_empty());
     }
 }

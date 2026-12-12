@@ -356,6 +356,72 @@
   .toast.ok .toast-tag { color: var(--ok-text); }
   .toast.err .toast-tag { color: var(--danger-text); }
 
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    background: rgba(0, 0, 0, 0.65);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+  .modal-backdrop.hidden { display: none; }
+  .modal-card {
+    width: 100%;
+    max-width: 420px;
+    background: #1c2128;
+    border: 1px solid #30363d;
+    border-radius: var(--radius-lg);
+    padding: 20px;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+    color: var(--text);
+  }
+  .modal-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+  }
+  .modal-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    border: 2px solid var(--accent);
+    background: rgba(245, 158, 11, 0.14);
+    color: var(--accent);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 800;
+    font-size: 17px;
+    flex-shrink: 0;
+  }
+  .modal-title {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .modal-desc {
+    margin: 6px 0 0;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .modal-opt {
+    margin-top: 14px;
+    padding: 10px 12px;
+    background: var(--bg);
+    border: 1px solid var(--divider);
+    border-radius: var(--radius-md);
+  }
+  .modal-opt.hidden { display: none; }
+  .modal-actions {
+    margin-top: 18px;
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
   @media (max-width: 960px) {
     .stats-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -414,7 +480,7 @@
       <button type="button" class="btn btn-danger" onclick="runButtonAction(this, 'Stopping...', () => postAndNotify('/api/tunnels/stop', undefined, () => 'All tunnels stopped'))">Stop All</button>
       <button type="button" class="btn" onclick="runButtonAction(this, 'Probing...', () => postAndNotify('/api/tunnels/check-active', undefined, r => `Active probe complete: ${r.live} LIVE`))">Probe Active Ports</button>
       <button type="button" class="btn" onclick="runButtonAction(this, 'Clearing...', () => postAndNotify('/api/tunnels/clear-dead', undefined, r => `Removed ${r.removed} dead tunnels`))">Clear Dead</button>
-      <button type="button" class="btn" onclick="runButtonAction(this, 'Clearing...', () => postAndNotify('/api/tunnels/clear-unused', undefined, r => `Removed ${r.removed} unused tunnels (kept ${r.kept})`))">Clear Unused Ports</button>
+      <button type="button" class="btn" onclick="runButtonAction(this, 'Clearing...', () => postAndNotify('/api/tunnels/clear-unused', undefined, r => `Removed ${r.removed} unused tunnels, closed ${r.pruned_ports || 0} orphan ports (kept ${r.kept})`))">Clear Unused Ports</button>
       <button type="button" class="btn btn-primary" onclick="runButtonAction(this, 'Copying...', () => copyExport('9hits'))">Copy 9Hits Import List</button>
       <button type="button" class="btn" onclick="runButtonAction(this, 'Downloading...', () => downloadExport('9hits'))">Export .txt</button>
     </div>
@@ -462,10 +528,18 @@
       </div>
     </div>
 
+    <div class="toolbar">
+      <span id="tun-selected-count" class="subtitle mono">0 selected</span>
+      <button type="button" id="btn-tun-start-sel" class="btn btn-sm btn-ok" disabled onclick="runButtonAction(this, 'Starting...', () => tunBatchAction('start'))">Start Selected</button>
+      <button type="button" id="btn-tun-stop-sel" class="btn btn-sm" disabled onclick="runButtonAction(this, 'Stopping...', () => tunBatchAction('stop'))">Stop Selected</button>
+      <button type="button" id="btn-tun-del-sel" class="btn btn-sm btn-danger" disabled onclick="runButtonAction(this, 'Deleting...', () => tunBatchAction('delete'))">Delete Selected</button>
+    </div>
+
     <div class="table-wrap">
       <table id="tbl-tunnels-table">
         <thead>
           <tr>
+            <th style="width:38px"><div class="th-inner"><span class="th-static" style="text-align:center;padding:7px 4px;"><input type="checkbox" id="tun-select-all" aria-label="Select all visible tunnels" onchange="toggleTunnelSelectAll(this)" /></span></div></th>
             <th style="width:74px" aria-sort="ascending"><div class="th-inner"><button type="button" class="th-sort" data-sort="assigned_port" data-active="true" onclick="toggleTunnelSort('assigned_port')"><span>Port</span><span class="sort-ind" id="tsort-assigned_port">&#9650;</span></button></div></th>
             <th style="width:108px"><div class="th-inner"><button type="button" class="th-sort" data-sort="protocol" onclick="toggleTunnelSort('protocol')"><span>Protocol</span><span class="sort-ind" id="tsort-protocol"></span></button></div></th>
             <th style="width:210px"><div class="th-inner"><button type="button" class="th-sort" data-sort="label" onclick="toggleTunnelSort('label')"><span>Label</span><span class="sort-ind" id="tsort-label"></span></button></div></th>
@@ -478,7 +552,7 @@
           </tr>
         </thead>
         <tbody id="tbl-tunnels">
-          <tr><td colspan="9"><div class="empty-state"><strong>Loading tunnels...</strong>Fetching current tunnel state from daemon.</div></td></tr>
+          <tr><td colspan="10"><div class="empty-state"><strong>Loading tunnels...</strong>Fetching current tunnel state from daemon.</div></td></tr>
         </tbody>
       </table>
     </div>
@@ -588,10 +662,18 @@
       <span class="subtitle">Loading 9Hits Viewer status...</span>
     </div>
 
+    <div class="toolbar">
+      <span id="nh-selected-count" class="subtitle mono">0 selected</span>
+      <button type="button" id="btn-nh-start-sel" class="btn btn-sm btn-ok" disabled onclick="runButtonAction(this, 'Starting...', () => nhSelectedAction('start'))">Start Selected</button>
+      <button type="button" id="btn-nh-stop-sel" class="btn btn-sm" disabled onclick="runButtonAction(this, 'Stopping...', () => nhSelectedAction('stop'))">Stop Selected</button>
+      <button type="button" id="btn-nh-del-sel" class="btn btn-sm btn-danger" disabled onclick="runButtonAction(this, 'Deleting...', () => nhSelectedAction('delete'))">Delete Selected</button>
+    </div>
+
     <div class="table-wrap" style="max-height:460px;">
       <table id="tbl-nh-table">
         <thead>
           <tr>
+            <th style="width:38px"><div class="th-inner"><span class="th-static" style="text-align:center;padding:7px 4px;"><input type="checkbox" id="nh-select-all" aria-label="Select all visible 9Hits sessions" onchange="toggleNhSelectAll(this)" /></span></div></th>
             <th style="width:46px"><div class="th-inner"><span class="th-static">#</span></div></th>
             <th style="width:124px"><div class="th-inner"><button type="button" class="th-sort" data-sort="id" onclick="toggleNhSort('id')"><span>ID</span><span class="sort-ind" id="nsort-id"></span></button></div></th>
             <th style="width:105px"><div class="th-inner"><button type="button" class="th-sort" data-sort="note" onclick="toggleNhSort('note')"><span>Note</span><span class="sort-ind" id="nsort-note"></span></button></div></th>
@@ -605,7 +687,7 @@
           </tr>
         </thead>
         <tbody id="tbl-nh">
-          <tr><td colspan="10"><div class="empty-state"><strong>Waiting for 9Hits status</strong>Open this tab with 9Hits Local API enabled on port 37288.</div></td></tr>
+          <tr><td colspan="11"><div class="empty-state"><strong>Waiting for 9Hits status</strong>Open this tab with 9Hits Local API enabled on port 37288.</div></td></tr>
         </tbody>
       </table>
     </div>
@@ -659,6 +741,28 @@
   </section>
 </main>
 
+<div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-desc">
+  <div class="modal-card">
+    <div class="modal-head">
+      <div class="modal-icon" aria-hidden="true">!</div>
+      <div>
+        <h2 id="confirm-title" class="modal-title">Confirm action</h2>
+        <p id="confirm-desc" class="modal-desc"></p>
+      </div>
+    </div>
+    <div id="confirm-opt-wrap" class="modal-opt hidden">
+      <label class="field-inline" for="confirm-opt-cb">
+        <input type="checkbox" id="confirm-opt-cb" />
+        <span id="confirm-opt-label"></span>
+      </label>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="confirm-cancel-btn" class="btn">Cancel</button>
+      <button type="button" id="confirm-ok-btn" class="btn btn-danger">OK</button>
+    </div>
+  </div>
+</div>
+
 <div id="toast-stack" role="status" aria-live="polite"></div>
 
 <script>
@@ -667,6 +771,9 @@ let TUNNEL_SORT = { col: 'assigned_port', dir: 'asc' };
 let NH_SORT = { col: 'hits', dir: 'desc' };
 let CHK_SORT = { col: 'live', dir: 'desc' };
 const CHECKER_SELECTED_IDS = new Set();
+const TUNNEL_SELECTED_IDS = new Set();
+const NH_SELECTED_IDS = new Set();
+let CONFIRM_CLOSE_FN = null;
 let FULL_CFG = {};
 let ACTIVE_TAB = localStorage.getItem('nhm_active_tab') || 'tunnels';
 let NH_LIVE_ENABLED = true;
@@ -693,8 +800,63 @@ function showToast(msg, kind = 'ok') {
   setTimeout(remove, 4500);
 }
 
+function showConfirmModal({ title, desc, okLabel = 'OK', optLabel = '', optDefault = true }) {
+  if (CONFIRM_CLOSE_FN) CONFIRM_CLOSE_FN(false);
+  return new Promise((resolve) => {
+    const modal = document.getElementById('confirm-modal');
+    const titleEl = document.getElementById('confirm-title');
+    const descEl = document.getElementById('confirm-desc');
+    const optWrap = document.getElementById('confirm-opt-wrap');
+    const optCb = document.getElementById('confirm-opt-cb');
+    const optLbl = document.getElementById('confirm-opt-label');
+    const okBtn = document.getElementById('confirm-ok-btn');
+    const cancelBtn = document.getElementById('confirm-cancel-btn');
+    const prevFocus = document.activeElement;
+
+    titleEl.textContent = title || 'Confirm action';
+    descEl.textContent = desc || '';
+    okBtn.textContent = okLabel || 'OK';
+
+    const hasOpt = Boolean(optLabel);
+    optWrap.classList.toggle('hidden', !hasOpt);
+    optLbl.textContent = hasOpt ? optLabel : '';
+    optCb.checked = hasOpt ? Boolean(optDefault) : false;
+
+    const cleanup = (confirmed) => {
+      modal.classList.add('hidden');
+      okBtn.removeEventListener('click', onOk);
+      cancelBtn.removeEventListener('click', onCancel);
+      modal.removeEventListener('click', onBackdrop);
+      CONFIRM_CLOSE_FN = null;
+      if (prevFocus && typeof prevFocus.focus === 'function') {
+        try { prevFocus.focus(); } catch (_) {}
+      }
+      resolve({ confirmed: Boolean(confirmed), optChecked: hasOpt ? Boolean(optCb.checked) : false });
+    };
+
+    const onOk = () => cleanup(true);
+    const onCancel = () => cleanup(false);
+    const onBackdrop = (e) => {
+      if (e.target === modal) cleanup(false);
+    };
+
+    CONFIRM_CLOSE_FN = cleanup;
+    okBtn.addEventListener('click', onOk);
+    cancelBtn.addEventListener('click', onCancel);
+    modal.addEventListener('click', onBackdrop);
+
+    modal.classList.remove('hidden');
+    okBtn.focus();
+  });
+}
+
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
+    if (CONFIRM_CLOSE_FN) {
+      e.preventDefault();
+      CONFIRM_CLOSE_FN(false);
+      return;
+    }
     document.getElementById('toast-stack').innerHTML = '';
   }
 });
@@ -713,6 +875,8 @@ async function runButtonAction(btn, busyLabel, fn) {
     btn.disabled = false;
     btn.removeAttribute('aria-busy');
     btn.innerHTML = origHtml;
+    if (typeof syncTunnelSelectionUi === 'function') syncTunnelSelectionUi();
+    if (typeof syncNhSelectionUi === 'function') syncNhSelectionUi();
   }
 }
 
@@ -820,6 +984,10 @@ async function refreshState() {
     const d = await fetchJson('/api/state');
     document.getElementById('conn-banner').classList.add('hidden');
     STATE.tunnels = d.tunnels || [];
+    const validTunnelIds = new Set(STATE.tunnels.map(t => t.id));
+    for (const id of TUNNEL_SELECTED_IDS) {
+      if (!validTunnelIds.has(id)) TUNNEL_SELECTED_IDS.delete(id);
+    }
     STATE.sys = d.sys || null;
     STATE.logs = d.logs || [];
     document.getElementById('st-total').textContent = d.stats.total;
@@ -872,11 +1040,11 @@ function toggleTunnelSort(col) {
   renderTunnels();
 }
 
-function renderTunnels() {
-  const q = (document.getElementById('flt-q').value || '').trim().toLowerCase();
-  const st = document.getElementById('flt-st').value;
-  const proto = document.getElementById('flt-proto').value;
-  const ipType = document.getElementById('flt-iptype').value;
+function getFilteredTunnels() {
+  const q = (document.getElementById('flt-q')?.value || '').trim().toLowerCase();
+  const st = document.getElementById('flt-st')?.value || '';
+  const proto = document.getElementById('flt-proto')?.value || '';
+  const ipType = document.getElementById('flt-iptype')?.value || '';
 
   const all = STATE.tunnels || [];
   const filtered = all.filter(t => {
@@ -900,27 +1068,70 @@ function renderTunnels() {
     const bs = String(b[col] || '').toLowerCase();
     return as.localeCompare(bs) * mult;
   });
+  return filtered;
+}
 
+function syncTunnelSelectionUi(visibleRows) {
+  const count = TUNNEL_SELECTED_IDS.size;
+  const countEl = document.getElementById('tun-selected-count');
+  if (countEl) countEl.textContent = `${count} selected`;
+  for (const id of ['btn-tun-start-sel', 'btn-tun-stop-sel', 'btn-tun-del-sel']) {
+    const btn = document.getElementById(id);
+    if (btn && btn.getAttribute('aria-busy') !== 'true') {
+      btn.disabled = count === 0;
+    }
+  }
+  const selectAllEl = document.getElementById('tun-select-all');
+  if (!selectAllEl) return;
+  const rows = visibleRows || getFilteredTunnels().slice(0, 300);
+  const selectedVisible = rows.filter(t => TUNNEL_SELECTED_IDS.has(t.id)).length;
+  selectAllEl.checked = rows.length > 0 && selectedVisible === rows.length;
+  selectAllEl.indeterminate = selectedVisible > 0 && selectedVisible < rows.length;
+}
+
+function toggleTunnelRow(id, checked) {
+  if (checked) TUNNEL_SELECTED_IDS.add(id);
+  else TUNNEL_SELECTED_IDS.delete(id);
+  syncTunnelSelectionUi();
+}
+
+function toggleTunnelSelectAll(el) {
+  const shown = getFilteredTunnels().slice(0, 300);
+  for (const t of shown) {
+    if (el.checked) TUNNEL_SELECTED_IDS.add(t.id);
+    else TUNNEL_SELECTED_IDS.delete(t.id);
+  }
+  renderTunnels();
+}
+
+function renderTunnels() {
+  const all = STATE.tunnels || [];
+  const filtered = getFilteredTunnels();
   const shown = filtered.slice(0, 300);
   document.getElementById('tunnels-count').textContent = `Showing ${shown.length} of ${filtered.length} (Total ${all.length})`;
 
   const tbody = document.getElementById('tbl-tunnels');
   if (!all.length) {
-    tbody.innerHTML = `<tr><td colspan="9"><div class="empty-state"><strong>No tunnels added yet</strong>Go to Bulk Checker or Direct Import to load Omni_Xray_AllPools_4.zip or your proxy configs.<br><button type="button" class="btn btn-primary btn-sm" onclick="showTab('checker')">Open Bulk Checker</button></div></td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="10"><div class="empty-state"><strong>No tunnels added yet</strong>Go to Bulk Checker or Direct Import to load Omni_Xray_AllPools_4.zip or your proxy configs.<br><button type="button" class="btn btn-primary btn-sm" onclick="showTab('checker')">Open Bulk Checker</button></div></td></tr>`;
+    syncTunnelSelectionUi([]);
     return;
   }
   if (!filtered.length) {
-    tbody.innerHTML = `<tr><td colspan="9"><div class="empty-state"><strong>No tunnels match the active filters</strong>Adjust search or filter options to see matching rows.<br><button type="button" class="btn btn-sm" onclick="resetTunnelFilters()">Reset filters</button></div></td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="10"><div class="empty-state"><strong>No tunnels match the active filters</strong>Adjust search or filter options to see matching rows.<br><button type="button" class="btn btn-sm" onclick="resetTunnelFilters()">Reset filters</button></div></td></tr>`;
+    syncTunnelSelectionUi([]);
     return;
   }
 
   tbody.innerHTML = shown.map(t => {
     const tid = escapeHtml(t.id);
-    const startBtn = t.status !== 'LIVE'
-      ? `<button type="button" class="btn btn-sm btn-ok" aria-label="Start tunnel port ${t.assigned_port}" onclick="runButtonAction(this, '...', () => startTunnel('${tid}'))">Start</button>`
-      : '';
+    const checked = TUNNEL_SELECTED_IDS.has(t.id) ? 'checked' : '';
+    const isRunning = t.status === 'LIVE' || t.status === 'STARTING';
+    const toggleBtn = isRunning
+      ? `<button type="button" class="btn btn-sm" aria-label="Stop tunnel port ${t.assigned_port}" onclick="runButtonAction(this, '...', () => tunBatchAction('stop', ['${tid}']))">Stop</button>`
+      : `<button type="button" class="btn btn-sm btn-ok" aria-label="Start tunnel port ${t.assigned_port}" onclick="runButtonAction(this, '...', () => tunBatchAction('start', ['${tid}']))">Start</button>`;
     return `
     <tr>
+      <td style="text-align:center;"><input type="checkbox" aria-label="Select tunnel port ${t.assigned_port}" ${checked} onchange="toggleTunnelRow('${tid}', this.checked)" /></td>
       <td class="mono"><strong>${t.assigned_port}</strong></td>
       <td>${escapeHtml(t.protocol)}</td>
       <td title="${escapeHtml(t.label)}">${escapeHtml(t.label)}</td>
@@ -929,10 +1140,36 @@ function renderTunnels() {
       <td>${escapeHtml(t.ip_type || '-')}</td>
       <td title="${escapeHtml(t.isp || '')}">${escapeHtml(t.country_code || '')} ${escapeHtml(t.isp || '')}</td>
       <td class="mono num">${t.latency_ms ? t.latency_ms + ' ms' : '-'}</td>
-      <td><div style="display:flex;gap:4px;">${startBtn}<button type="button" class="btn btn-sm btn-danger" aria-label="Delete tunnel port ${t.assigned_port}" onclick="runButtonAction(this, '...', () => delTunnel('${tid}'))">Delete</button></div></td>
+      <td><div style="display:flex;gap:4px;">${toggleBtn}<button type="button" class="btn btn-sm btn-danger" aria-label="Delete tunnel port ${t.assigned_port}" onclick="runButtonAction(this, '...', () => tunBatchAction('delete', ['${tid}']))">Delete</button></div></td>
     </tr>
   `;
   }).join('');
+  syncTunnelSelectionUi(shown);
+}
+
+async function tunBatchAction(action, idsOverride) {
+  const ids = idsOverride ? Array.from(idsOverride) : Array.from(TUNNEL_SELECTED_IDS);
+  if (!ids.length) return;
+  if (action === 'delete' && (!idsOverride || ids.length > 1)) {
+    const { confirmed } = await showConfirmModal({
+      title: `Delete ${ids.length} tunnel(s)?`,
+      desc: 'Selected local proxy ports will be stopped and removed.',
+      okLabel: 'OK'
+    });
+    if (!confirmed) return;
+  }
+  const j = await fetchJson('/api/tunnels/batch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, ids })
+  });
+  if (action === 'delete') {
+    for (const id of ids) TUNNEL_SELECTED_IDS.delete(id);
+  }
+  await refreshState();
+  const verb = action === 'start' ? 'Started' : action === 'stop' ? 'Stopped' : 'Deleted';
+  const count = j.affected ?? j.count ?? j.started ?? j.stopped ?? j.removed ?? ids.length;
+  showToast(j.message || `${verb} ${count} tunnel(s).`, 'ok');
 }
 
 async function postAndNotify(url, body, okMsgFn) {
@@ -1276,14 +1513,8 @@ function nhSessionVal(s, col) {
   }
 }
 
-function render9HitsSessions() {
-  const tbody = document.getElementById('tbl-nh');
+function getFilteredNhSessions() {
   const sessions = STATE.nhSessions || [];
-  if (!sessions.length) {
-    tbody.innerHTML = `<tr><td colspan="10"><div class="empty-state"><strong>No 9Hits sessions yet</strong>Click "Sync 1:1 LIVE Tunnels to 9Hits" above to push your active tunnels.</div></td></tr>`;
-    return;
-  }
-
   const q = (document.getElementById('nh-search')?.value || '').trim().toLowerCase();
   const list = sessions.filter(s => {
     if (!q) return true;
@@ -1301,22 +1532,71 @@ function render9HitsSessions() {
     }
     return String(av).localeCompare(String(bv)) * mult;
   });
+  return list;
+}
 
-  if (!list.length) {
-    tbody.innerHTML = `<tr><td colspan="10"><div class="empty-state"><strong>No sessions match your search</strong>Clear the search box to see all ${sessions.length} sessions.</div></td></tr>`;
+function syncNhSelectionUi(visibleRows) {
+  const count = NH_SELECTED_IDS.size;
+  const countEl = document.getElementById('nh-selected-count');
+  if (countEl) countEl.textContent = `${count} selected`;
+  for (const id of ['btn-nh-start-sel', 'btn-nh-stop-sel', 'btn-nh-del-sel']) {
+    const btn = document.getElementById(id);
+    if (btn && btn.getAttribute('aria-busy') !== 'true') {
+      btn.disabled = count === 0;
+    }
+  }
+  const selectAllEl = document.getElementById('nh-select-all');
+  if (!selectAllEl) return;
+  const rows = visibleRows || getFilteredNhSessions().slice(0, 400);
+  const selectedVisible = rows.filter(s => NH_SELECTED_IDS.has(s.id)).length;
+  selectAllEl.checked = rows.length > 0 && selectedVisible === rows.length;
+  selectAllEl.indeterminate = selectedVisible > 0 && selectedVisible < rows.length;
+}
+
+function toggleNhRow(id, checked) {
+  if (checked) NH_SELECTED_IDS.add(id);
+  else NH_SELECTED_IDS.delete(id);
+  syncNhSelectionUi();
+}
+
+function toggleNhSelectAll(el) {
+  const shown = getFilteredNhSessions().slice(0, 400);
+  for (const s of shown) {
+    if (el.checked) NH_SELECTED_IDS.add(s.id);
+    else NH_SELECTED_IDS.delete(s.id);
+  }
+  render9HitsSessions();
+}
+
+function render9HitsSessions() {
+  const tbody = document.getElementById('tbl-nh');
+  const sessions = STATE.nhSessions || [];
+  if (!sessions.length) {
+    tbody.innerHTML = `<tr><td colspan="11"><div class="empty-state"><strong>No 9Hits sessions yet</strong>Click "Sync 1:1 LIVE Tunnels to 9Hits" above to push your active tunnels.</div></td></tr>`;
+    syncNhSelectionUi([]);
     return;
   }
 
-  tbody.innerHTML = list.slice(0, 400).map((s, idx) => {
+  const list = getFilteredNhSessions();
+  if (!list.length) {
+    tbody.innerHTML = `<tr><td colspan="11"><div class="empty-state"><strong>No sessions match your search</strong>Clear the search box to see all ${sessions.length} sessions.</div></td></tr>`;
+    syncNhSelectionUi([]);
+    return;
+  }
+
+  const shown = list.slice(0, 400);
+  tbody.innerHTML = shown.map((s, idx) => {
     const qRate = s.quality && s.quality.earnRate !== undefined ? `x${s.quality.earnRate}` : '?';
     const clientStr = s.client?.ip ? `${s.client.ip} - ${s.client.country || ''}` : '...';
     const proxyStr = `${s.proxy?.type || ''};${s.proxy?.server || ''}`;
     const sid = escapeHtml(s.id);
+    const checked = NH_SELECTED_IDS.has(s.id) ? 'checked' : '';
     const toggleBtn = s.running
       ? `<button type="button" class="btn btn-sm" aria-label="Stop session ${sid}" onclick="runButtonAction(this, '...', () => nhOneAction('stop', '${sid}'))">Stop</button>`
       : `<button type="button" class="btn btn-sm btn-ok" aria-label="Start session ${sid}" onclick="runButtonAction(this, '...', () => nhOneAction('start', '${sid}'))">Start</button>`;
     return `
       <tr>
+        <td style="text-align:center;"><input type="checkbox" aria-label="Select session ${sid}" ${checked} onchange="toggleNhRow('${sid}', this.checked)" /></td>
         <td class="mono num" style="color:var(--muted)">${idx + 1}</td>
         <td class="mono">${sid}</td>
         <td>${escapeHtml(s.note || '-')}</td>
@@ -1330,6 +1610,50 @@ function render9HitsSessions() {
       </tr>
     `;
   }).join('');
+  syncNhSelectionUi(shown);
+}
+
+async function nhSelectedAction(action) {
+  const ids = Array.from(NH_SELECTED_IDS);
+  if (!ids.length) return;
+  let remove_ports = [];
+  if (action === 'delete') {
+    const { confirmed, optChecked } = await showConfirmModal({
+      title: `Delete ${ids.length} session(s)?`,
+      desc: 'Deleted sessions will be removed from 9Hits Viewer.',
+      okLabel: 'OK',
+      optLabel: 'Also remove matching local tunnel configs',
+      optDefault: true
+    });
+    if (!confirmed) return;
+    if (optChecked) {
+      const idSet = new Set(ids);
+      remove_ports = (STATE.nhSessions || [])
+        .filter(s => idSet.has(s.id))
+        .map(s => {
+          const srv = String(s.proxy?.server || '');
+          const m = srv.match(/^(?:127\.0\.0\.1|localhost):(\d+)$/);
+          return m ? Number(m[1]) : 0;
+        })
+        .filter(p => p > 0);
+    }
+  }
+  await fetchJson('/api/9hits/sessions/ids', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, ids, remove_ports })
+  });
+  if (action === 'delete') {
+    for (const id of ids) NH_SELECTED_IDS.delete(id);
+  }
+  await refreshState();
+  await load9HitsStatus(false);
+  if (action === 'delete' && remove_ports.length > 0) {
+    showToast(`Deleted ${ids.length} session(s) and ${remove_ports.length} local tunnel(s).`, 'ok');
+  } else {
+    const verb = action === 'start' ? 'Started' : action === 'stop' ? 'Stopped' : 'Deleted';
+    showToast(`${verb} ${ids.length} session(s).`, 'ok');
+  }
 }
 
 async function nhOneAction(action, id) {
@@ -1338,6 +1662,7 @@ async function nhOneAction(action, id) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action, ids: [id] })
   });
+  if (action === 'delete') NH_SELECTED_IDS.delete(id);
   await load9HitsStatus(false);
   showToast(`Session ${id}: ${action} done.`, 'ok');
 }
@@ -1376,14 +1701,20 @@ async function load9HitsStatus(manual) {
     const tbody = document.getElementById('tbl-nh');
     if (!j.connected) {
       STATE.nhSessions = [];
+      NH_SELECTED_IDS.clear();
       box.innerHTML = `<div style="display:flex;align-items:center;gap:8px;"><span class="status-dot warn" aria-hidden="true"></span><span><strong>Disconnected:</strong> ${escapeHtml(j.error)} (${escapeHtml(j.api_url)})</span></div>`;
-      tbody.innerHTML = `<tr><td colspan="10"><div class="empty-state"><strong>9Hits Viewer API not connected</strong>Enable Local API in 9Hits Viewer Settings and paste the 32-hex key in Settings.</div></td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="11"><div class="empty-state"><strong>9Hits Viewer API not connected</strong>Enable Local API in 9Hits Viewer Settings and paste the 32-hex key in Settings.</div></td></tr>`;
+      syncNhSelectionUi([]);
       return;
     }
 
     NH_LAST_SYNC_AT = Date.now();
     const v = j.viewer || {};
     STATE.nhSessions = j.sessions || [];
+    const validNhIds = new Set(STATE.nhSessions.map(s => s.id));
+    for (const id of NH_SELECTED_IDS) {
+      if (!validNhIds.has(id)) NH_SELECTED_IDS.delete(id);
+    }
     const pts = fmtPoints(v.points || 0);
     box.innerHTML = `
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">

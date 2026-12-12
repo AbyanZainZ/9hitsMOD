@@ -4,8 +4,9 @@ use crate::checker::{
 };
 use crate::config::AppConfig;
 use crate::engine::{
-    is_residential_type, sample_system_metrics, start_all_tunnels, start_missing_tunnels,
-    start_single_tunnel, stop_all_tunnels, SharedEngine,
+    delete_tunnels_by_ids, is_residential_type, reconcile_xray_shards, sample_system_metrics,
+    start_all_tunnels, start_missing_tunnels, start_single_tunnel, start_tunnels_by_ids,
+    stop_all_tunnels, stop_tunnels_by_ids, SharedEngine,
 };
 use crate::ninehits::{
     fetch_active_ninehits_ports, fetch_ninehits_status, format_proxy_lines,
@@ -50,6 +51,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/tunnels/check-active", post(check_active_tunnels))
         .route("/api/tunnels/clear-dead", post(clear_dead))
         .route("/api/tunnels/clear-unused", post(clear_unused_tunnels))
+        .route("/api/tunnels/batch", post(batch_tunnels))
         .route("/api/tunnels/:id/start", post(start_single_tunnel_handler))
         .route("/api/tunnels/:id", delete(delete_tunnel))
         .route("/api/checker/start", post(start_checker))
@@ -295,7 +297,48 @@ async fn clear_unused_tunnels(State(state): State<AppState>) -> Json<Value> {
         ));
         (removed, kept, mode)
     };
-    Json(json!({ "ok": true, "removed": removed, "kept": kept, "mode": mode }))
+    let pruned_ports = reconcile_xray_shards(&state.engine).await;
+    Json(json!({
+        "ok": true,
+        "removed": removed,
+        "pruned_ports": pruned_ports,
+        "kept": kept,
+        "mode": mode
+    }))
+}
+
+#[derive(Deserialize)]
+struct BatchTunnelsReq {
+    action: String,
+    #[serde(default)]
+    ids: Vec<String>,
+}
+
+async fn batch_tunnels(
+    State(state): State<AppState>,
+    Json(body): Json<BatchTunnelsReq>,
+) -> impl IntoResponse {
+    let res = match body.action.as_str() {
+        "start" => start_tunnels_by_ids(&state.engine, &body.ids).await,
+        "stop" => stop_tunnels_by_ids(&state.engine, &body.ids).await,
+        "delete" => delete_tunnels_by_ids(&state.engine, &body.ids).await,
+        other => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": format!("Unknown batch action: {other}") })),
+            );
+        }
+    };
+    match res {
+        Ok(affected) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "action": body.action, "affected": affected })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        ),
+    }
 }
 
 async fn start_single_tunnel_handler(
@@ -316,8 +359,13 @@ async fn start_single_tunnel_handler(
 }
 
 async fn delete_tunnel(State(state): State<AppState>, Path(id): Path<String>) -> Json<Value> {
-    let mut st = state.engine.write().await;
-    let ok = st.delete_tunnel(&id);
+    let ok = {
+        let mut st = state.engine.write().await;
+        st.delete_tunnel(&id)
+    };
+    if ok {
+        reconcile_xray_shards(&state.engine).await;
+    }
     Json(json!({ "ok": ok }))
 }
 
