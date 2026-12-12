@@ -106,6 +106,7 @@ async fn main() {
         loop {
             ticker.tick().await;
             supervisor_tick(&eng_sup).await;
+            ninehits::auto_clean_duplicate_sessions(&eng_sup).await;
         }
     });
 

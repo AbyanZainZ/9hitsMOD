@@ -32,6 +32,7 @@ pub struct AppConfig {
     pub ninehits_only_residential: bool,
     pub ninehits_dedupe_exit_ip: bool,
     pub ninehits_max_sessions: usize,
+    pub ninehits_auto_clean_duplicate: bool,
 }
 
 impl Default for AppConfig {
@@ -63,6 +64,7 @@ impl Default for AppConfig {
             ninehits_only_residential: false,
             ninehits_dedupe_exit_ip: true,
             ninehits_max_sessions: 0,
+            ninehits_auto_clean_duplicate: true,
         }
     }
 }

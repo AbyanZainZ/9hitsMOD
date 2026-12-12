@@ -1,5 +1,5 @@
 use crate::config::AppConfig;
-use crate::engine::{is_residential_type, TunnelRecord};
+use crate::engine::{is_residential_type, SharedEngine, TunnelRecord};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -479,6 +479,95 @@ pub async fn session_ids_action(
     nh_post(&client, base_url, api_key, path, &json!({ "ids": ids })).await
 }
 
+pub fn is_auto_clean_status(status: &str) -> bool {
+    let low = status.to_ascii_lowercase();
+    low.contains("duplicate user")
+        || low.contains("tlserror")
+        || low.contains("ssl certificate")
+        || low.contains("tls connect error")
+}
+
+pub fn extract_local_port(server: &str) -> Option<u16> {
+    let s = server.trim();
+    let port_str = s
+        .strip_prefix("127.0.0.1:")
+        .or_else(|| s.strip_prefix("localhost:"))?;
+    let port: u16 = port_str.parse().ok()?;
+    (port > 0).then_some(port)
+}
+
+pub async fn auto_clean_duplicate_sessions(engine: &SharedEngine) -> usize {
+    let cfg = { engine.read().await.config.clone() };
+    let api_key = cfg.ninehits_api_key.trim();
+    if !cfg.ninehits_auto_clean_duplicate || api_key.is_empty() {
+        return 0;
+    }
+
+    let client = build_http_client();
+    let Ok(resp) = nh_get(&client, cfg.ninehits_api_url.trim(), api_key, "/v1/sessions?limit=1000").await else {
+        return 0;
+    };
+
+    let Some(items) = resp
+        .get("data")
+        .and_then(|d| d.get("items"))
+        .and_then(Value::as_array)
+    else {
+        return 0;
+    };
+
+    let mut ids = Vec::new();
+    let mut remove_ports = Vec::new();
+    for item in items {
+        let proxy_type = item
+            .get("proxy")
+            .and_then(|p| p.get("type"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if proxy_type.eq_ignore_ascii_case("system") {
+            continue;
+        }
+        let status = item.get("status").and_then(Value::as_str).unwrap_or("");
+        if !is_auto_clean_status(status) {
+            continue;
+        }
+        let Some(id) = item.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        ids.push(id.to_string());
+        if let Some(srv) = item.get("proxy").and_then(|p| p.get("server")).and_then(Value::as_str) {
+            if let Some(port) = extract_local_port(srv) {
+                remove_ports.push(port);
+            }
+        }
+    }
+
+    if ids.is_empty() {
+        return 0;
+    }
+
+    if session_ids_action(&cfg, "delete", &ids).await.is_err() {
+        return 0;
+    }
+
+    let deleted_sessions = ids.len();
+    let port_set: HashSet<u16> = remove_ports.iter().copied().collect();
+    let mut st = engine.write().await;
+    let before = st.tunnels.len();
+    if !port_set.is_empty() {
+        st.tunnels.retain(|t| !port_set.contains(&t.assigned_port));
+    }
+    let removed_tunnels = before.saturating_sub(st.tunnels.len());
+    if removed_tunnels > 0 {
+        st.save_store();
+    }
+    st.push_log(format!(
+        "[9HITS AUTO-CLEAN] Removed {deleted_sessions} duplicate/auth-error session(s) and {removed_tunnels} tunnel(s) (ports: {remove_ports:?})"
+    ));
+
+    deleted_sessions
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -522,5 +611,24 @@ mod tests {
         assert_eq!(lines, "socks5;127.0.0.1:14902\nsocks5;127.0.0.1:14903");
         let cli = format_proxy_lines(&sel, "127.0.0.1", "u", "p", "9hits_cli");
         assert_eq!(cli, "127.0.0.1:14902;u;p|127.0.0.1:14903;u;p");
+    }
+
+    #[test]
+    fn auto_clean_status_and_port_extraction() {
+        assert!(is_auto_clean_status(
+            "Auth: Duplicate USER on IP [210.176.45.229] - Retry in 30s"
+        ));
+        assert!(is_auto_clean_status(
+            "Auth: TlsError: SSL certificate problem"
+        ));
+        assert!(!is_auto_clean_status("Working: #46321285 (30s)"));
+        assert!(!is_auto_clean_status(
+            "Camp: No campaign available! - Retry in 30s"
+        ));
+        assert!(!is_auto_clean_status("Connection refused"));
+
+        assert_eq!(extract_local_port("127.0.0.1:14903"), Some(14903));
+        assert_eq!(extract_local_port("localhost:14908"), Some(14908));
+        assert_eq!(extract_local_port("10.0.0.1:1080"), None);
     }
 }

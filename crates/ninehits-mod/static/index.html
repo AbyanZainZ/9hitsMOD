@@ -552,6 +552,7 @@
       <label class="field-inline"><input type="checkbox" id="sync-only-live" checked /> Only LIVE tunnels</label>
       <label class="field-inline"><input type="checkbox" id="sync-only-res" /> Residential / Mobile only</label>
       <label class="field-inline"><input type="checkbox" id="sync-dedupe" checked /> Dedupe Exit IP (1 IP = 1 session)</label>
+      <label class="field-inline"><input type="checkbox" id="sync-auto-clean" checked onchange="toggleAutoCleanDuplicate(this)" /> Auto-clean Duplicate/TLS Error (15s)</label>
       <label class="field-inline" for="sync-max">Max sessions <input id="sync-max" type="number" min="0" value="0" style="width:80px;" /></label>
       <div class="toolbar-end">
         <label class="field-inline" for="nh-search">Search <input id="nh-search" type="text" placeholder="ID, proxy, IP, status..." oninput="render9HitsSessions()" style="width:200px;" /></label>
@@ -1265,7 +1266,32 @@ async function loadSettings() {
   document.getElementById('sync-only-live').checked = FULL_CFG.ninehits_only_live !== false;
   document.getElementById('sync-only-res').checked = Boolean(FULL_CFG.ninehits_only_residential);
   document.getElementById('sync-dedupe').checked = FULL_CFG.ninehits_dedupe_exit_ip !== false;
+  document.getElementById('sync-auto-clean').checked = FULL_CFG.ninehits_auto_clean_duplicate !== false;
   document.getElementById('sync-max').value = String(FULL_CFG.ninehits_max_sessions || 0);
+}
+
+async function toggleAutoCleanDuplicate(el) {
+  const nextVal = el.checked;
+  try {
+    if (!FULL_CFG || !Object.keys(FULL_CFG).length) {
+      const j = await fetchJson('/api/settings');
+      FULL_CFG = j.config || {};
+    }
+    const cfg = Object.assign({}, FULL_CFG, { ninehits_auto_clean_duplicate: nextVal });
+    await fetchJson('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(cfg)
+    });
+    FULL_CFG = cfg;
+    showToast(
+      nextVal ? 'Auto-clean duplicate user enabled (every 15s).' : 'Auto-clean duplicate user disabled.',
+      'ok'
+    );
+  } catch (err) {
+    el.checked = !nextVal;
+    showToast(err?.message || 'Failed to save auto-clean setting', 'err');
+  }
 }
 
 async function saveSettings() {
@@ -1282,6 +1308,7 @@ async function saveSettings() {
   cfg.proxy_pass = document.getElementById('cfg-proxy_pass').value;
   cfg.ninehits_dedupe_exit_ip = document.getElementById('cfg-ninehits_dedupe_exit_ip').value === 'true';
   cfg.url_logger_enabled = document.getElementById('cfg-url_logger_enabled').value === 'true';
+  cfg.ninehits_auto_clean_duplicate = document.getElementById('sync-auto-clean').checked;
   await fetchJson('/api/settings', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
