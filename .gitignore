@@ -1,0 +1,32 @@
+# Rust build outputs
+/target/
+**/*.rs.bk
+Cargo.lock
+
+# Binaries & archives (downloaded/copied locally, never committed)
+/bin/xray
+/bin/xray.exe
+/bin/wireproxy
+/bin/wireproxy.exe
+/bin/ninehits-mod
+/bin/ninehits-mod.exe
+/bin/may-shim
+/bin/may-shim.exe
+*.tar.bz2
+*.tar.gz
+*.zip
+*.rar
+
+# Runtime state, credentials, and private proxy pools
+/config.json
+/tunnels_store.json
+/runtime_bridges/
+/visited_urls.txt
+*.log
+.watchdog_fails
+
+# Python / IDE / OS
+/.venv/
+__pycache__/
+.DS_Store
+Thumbs.db

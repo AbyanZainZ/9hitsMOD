@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>9hitsMOD — Pure Rust TunnelBridge & 9Hits Sync</title>
+<style>
+  :root {
+    --bg: #0b101b; --card: #131b2e; --border: #23304c; --text: #e2e8f0;
+    --muted: #94a3b8; --accent: #f97316; --ok: #22c55e; --warn: #eab308; --err: #ef4444;
+  }
+  * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-size: 14px; }
+  header { display: flex; justify-content: space-between; align-items: center; padding: 14px 20px; border-bottom: 1px solid var(--border); background: #0f1626; }
+  .brand { font-weight: 700; font-size: 17px; color: var(--accent); }
+  .tabs { display: flex; gap: 8px; padding: 12px 20px; border-bottom: 1px solid var(--border); background: #0f1626; flex-wrap: wrap; }
+  .tab { padding: 7px 14px; border-radius: 6px; border: 1px solid var(--border); background: var(--card); color: var(--muted); cursor: pointer; }
+  .tab.active { background: var(--accent); color: #000; font-weight: 600; border-color: var(--accent); }
+  main { padding: 18px 20px; max-width: 1400px; margin: 0 auto; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .stat { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
+  .stat .k { color: var(--muted); font-size: 12px; }
+  .stat .v { font-size: 22px; font-weight: 700; margin-top: 4px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+  button { padding: 8px 14px; border-radius: 6px; border: 1px solid var(--border); background: #1e293b; color: var(--text); cursor: pointer; font-weight: 500; }
+  button.primary { background: var(--accent); color: #000; border-color: var(--accent); font-weight: 600; }
+  button.ok { background: #166534; border-color: #22c55e; }
+  button.danger { background: #7f1d1d; border-color: #ef4444; }
+  input, select, textarea { background: #0b101b; border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 8px 10px; }
+  textarea { width: 100%; min-height: 120px; font-family: monospace; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; }
+  .badge { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+  .LIVE { background: rgba(34,197,94,.18); color: #4ade80; }
+  .STOPPED { background: rgba(148,163,184,.18); color: #cbd5e1; }
+  .DEGRADED, .STARTING { background: rgba(234,179,8,.18); color: #facc15; }
+  .DEAD_UPSTREAM { background: rgba(239,68,68,.18); color: #f87171; }
+  .progress-wrap { height: 10px; background: #0b101b; border-radius: 6px; overflow: hidden; border: 1px solid var(--border); margin: 8px 0; }
+  .progress-bar { height: 100%; background: linear-gradient(90deg, #22c55e, #4ade80); width: 0%; transition: width .2s; }
+  .hidden { display: none; }
+  pre { background: #0b101b; border: 1px solid var(--border); padding: 10px; border-radius: 6px; max-height: 280px; overflow: auto; font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">9hitsMOD <span style="font-size:12px;color:var(--muted);font-weight:400;">Pure Rust TunnelBridge + 9Hits v6.0.2</span></div>
+  <div id="hdr-ram" style="color:var(--muted);font-size:12px;">RAM: -</div>
+</header>
+
+<div class="tabs">
+  <button class="tab active" onclick="showTab('tunnels', this)">Tunnels (14901..)</button>
+  <button class="tab" onclick="showTab('checker', this)">Bulk Checker</button>
+  <button class="tab" onclick="showTab('ninehits', this)">9Hits 1:1 Sync</button>
+  <button class="tab" onclick="showTab('import', this)">Direct Import</button>
+  <button class="tab" onclick="showTab('settings', this)">Settings &amp; Logs</button>
+</div>
+
+<main>
+  <div class="grid" id="stats-grid">
+    <div class="stat"><div class="k">Total Tunnels</div><div class="v" id="st-total">0</div></div>
+    <div class="stat"><div class="k">Running Ports</div><div class="v" id="st-run">0</div></div>
+    <div class="stat"><div class="k">LIVE</div><div class="v" id="st-live" style="color:var(--ok)">0</div></div>
+    <div class="stat"><div class="k">Residential/Mobile</div><div class="v" id="st-res" style="color:var(--accent)">0</div></div>
+    <div class="stat"><div class="k">Unique Exit IPs</div><div class="v" id="st-uip">0</div></div>
+  </div>
+
+  <section id="tab-tunnels" class="card">
+    <div class="row">
+      <button class="ok" onclick="apiPost('/api/tunnels/start')">Start All</button>
+      <button class="danger" onclick="apiPost('/api/tunnels/stop')">Stop All</button>
+      <button onclick="apiPost('/api/tunnels/check-active')">Probe Active Ports</button>
+      <button onclick="apiPost('/api/tunnels/clear-dead')">Clear Dead</button>
+      <button class="primary" onclick="copyExport('9hits')">Copy 9Hits Import List</button>
+      <button onclick="window.open('/api/export/proxies.txt?status=live&format=9hits','_blank')">Export .txt</button>
+    </div>
+    <div class="row">
+      <input id="flt-q" placeholder="Filter label / IP / protocol..." oninput="renderTunnels()" style="min-width:240px;" />
+      <select id="flt-st" onchange="renderTunnels()">
+        <option value="">All Status</option>
+        <option value="LIVE">LIVE</option>
+        <option value="STOPPED">STOPPED</option>
+        <option value="DEGRADED">DEGRADED</option>
+        <option value="DEAD_UPSTREAM">DEAD_UPSTREAM</option>
+      </select>
+    </div>
+    <div style="overflow:auto;max-height:520px;">
+      <table>
+        <thead><tr><th>Port</th><th>Proto</th><th>Label</th><th>Status</th><th>Exit IP</th><th>Type</th><th>Country / ISP</th><th>Latency</th><th></th></tr></thead>
+        <tbody id="tbl-tunnels"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="tab-checker" class="card hidden">
+    <div class="row">
+      <input type="file" id="chk-file" multiple accept=".zip,.rar,.txt,.conf,.json,.wg" />
+      <button class="primary" onclick="startChecker()">Start Bulk Check</button>
+      <button class="danger" onclick="apiPost('/api/checker/stop')">Stop</button>
+      <button class="ok" onclick="hotAdd(false)">Hot-Add LIVE ke Tunnels</button>
+      <button onclick="hotAdd(true)">Hot-Add Residential Only</button>
+    </div>
+    <textarea id="chk-text" placeholder="Atau paste VLESS / VMess / Trojan / SS / Hysteria2 / WireGuard INI di sini..."></textarea>
+    <div style="margin-top:10px;" id="chk-info">Idle</div>
+    <div class="progress-wrap"><div class="progress-bar" id="chk-bar"></div></div>
+    <div style="overflow:auto;max-height:380px;">
+      <table>
+        <thead><tr><th>Proto</th><th>Label</th><th>Result</th><th>Exit IP</th><th>Type</th><th>Country / ISP</th><th>ms</th></tr></thead>
+        <tbody id="tbl-checker"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="tab-ninehits" class="card hidden">
+    <div class="row">
+      <button class="primary" onclick="sync9Hits()">Sync 1:1 LIVE Tunnels &rarr; 9Hits (:37288)</button>
+      <button class="ok" onclick="nhAction('start_all')">Start All 9Hits Sessions</button>
+      <button onclick="nhAction('stop_all')">Stop All 9Hits Sessions</button>
+      <button onclick="copyExport('9hits')">Copy Import (socks5;127.0.0.1:PORT)</button>
+      <button onclick="copyExport('9hits_cli')">Copy Linux CLI --bulk-add-proxy-list</button>
+      <button onclick="load9HitsStatus()">Refresh 9Hits Status</button>
+    </div>
+    <div id="nh-status-box" style="margin:10px 0;padding:10px;border:1px solid var(--border);border-radius:6px;background:#0b101b;">Loading...</div>
+    <div style="overflow:auto;max-height:400px;">
+      <table>
+        <thead><tr><th>ID</th><th>Note</th><th>Proxy</th><th>Client IP</th><th>Hits</th><th>Points</th><th>Status</th></tr></thead>
+        <tbody id="tbl-nh"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="tab-import" class="card hidden">
+    <div class="row">
+      <input type="file" id="imp-file" multiple accept=".zip,.rar,.txt,.conf,.json,.wg" />
+      <button class="primary" onclick="directImport()">Import Langsung ke Pinned Ports</button>
+    </div>
+    <textarea id="imp-text" placeholder="Paste configs untuk langsung disimpan ke tunnels_store.json (14901..)"></textarea>
+  </section>
+
+  <section id="tab-settings" class="card hidden">
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr));">
+      <label>Start Port<br><input id="cfg-start_port" type="number" style="width:100%" /></label>
+      <label>Bind Host<br><input id="cfg-bind_host" style="width:100%" /></label>
+      <label>Max Xray / Shard<br><input id="cfg-max_xray_per_shard" type="number" style="width:100%" /></label>
+      <label>Checker Concurrency<br><input id="cfg-checker_concurrency" type="number" style="width:100%" /></label>
+      <label>9Hits API URL<br><input id="cfg-ninehits_api_url" style="width:100%" /></label>
+      <label>9Hits API Key (32 hex)<br><input id="cfg-ninehits_api_key" style="width:100%" /></label>
+      <label>9Hits Session Note<br><input id="cfg-ninehits_session_note" style="width:100%" /></label>
+      <label>9Hits Max Sessions (0=all)<br><input id="cfg-ninehits_max_sessions" type="number" style="width:100%" /></label>
+      <label>Proxy User (opsional)<br><input id="cfg-proxy_user" style="width:100%" /></label>
+      <label>Proxy Pass (opsional)<br><input id="cfg-proxy_pass" type="password" style="width:100%" /></label>
+      <label>Dedupe Exit IP<br><select id="cfg-ninehits_dedupe_exit_ip" style="width:100%"><option value="true">Ya (1 IP = 1 Session)</option><option value="false">Tidak</option></select></label>
+      <label>URL Logger Endpoint<br><select id="cfg-url_logger_enabled" style="width:100%"><option value="false">OFF (Default)</option><option value="true">ON</option></select></label>
+    </div>
+    <div class="row" style="margin-top:12px;">
+      <button class="primary" onclick="saveSettings()">Save Settings</button>
+    </div>
+    <h4>Daemon Logs</h4>
+    <pre id="logs-box"></pre>
+  </section>
+</main>
+
+<script>
+let STATE = { tunnels: [] };
+let FULL_CFG = {};
+
+function showTab(name, btn) {
+  document.querySelectorAll('main section').forEach(s => s.classList.add('hidden'));
+  document.getElementById('tab-' + name).classList.remove('hidden');
+  document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+  if (name === 'ninehits') load9HitsStatus();
+  if (name === 'settings') loadSettings();
+}
+
+async function apiPost(url, body) {
+  const opts = { method: 'POST' };
+  if (body !== undefined) {
+    opts.headers = { 'Content-Type': 'application/json' };
+    opts.body = JSON.stringify(body);
+  }
+  const r = await fetch(url, opts);
+  const j = await r.json();
+  await refreshState();
+  return j;
+}
+
+async function refreshState() {
+  const r = await fetch('/api/state');
+  const d = await r.json();
+  STATE = d;
+  document.getElementById('st-total').textContent = d.stats.total;
+  document.getElementById('st-run').textContent = d.stats.running_ports;
+  document.getElementById('st-live').textContent = d.stats.live;
+  document.getElementById('st-res').textContent = d.stats.residential;
+  document.getElementById('st-uip').textContent = d.stats.unique_exit_ips;
+  document.getElementById('hdr-ram').textContent = d.stats.ram_avail_mb ? `RAM Free: ${Math.round(d.stats.ram_avail_mb)} MB` : '';
+  document.getElementById('logs-box').textContent = (d.logs || []).slice(-100).join('\n');
+  renderTunnels();
+}
+
+function renderTunnels() {
+  const q = (document.getElementById('flt-q').value || '').toLowerCase();
+  const st = document.getElementById('flt-st').value;
+  const rows = (STATE.tunnels || []).filter(t => {
+    if (st && t.status !== st) return false;
+    if (q && !(`${t.protocol} ${t.label} ${t.exit_ip} ${t.assigned_port}`).toLowerCase().includes(q)) return false;
+    return true;
+  }).slice(0, 300);
+  document.getElementById('tbl-tunnels').innerHTML = rows.map(t => `
+    <tr>
+      <td><b>${t.assigned_port}</b></td>
+      <td>${t.protocol}</td>
+      <td>${escapeHtml(t.label).slice(0, 42)}</td>
+      <td><span class="badge ${t.status}">${t.status}</span></td>
+      <td>${t.exit_ip || '-'}</td>
+      <td>${t.ip_type || '-'}</td>
+      <td>${t.country_code || ''} ${escapeHtml(t.isp || '').slice(0, 28)}</td>
+      <td>${t.latency_ms ? t.latency_ms + ' ms' : '-'}</td>
+      <td><button onclick="delTunnel('${t.id}')">X</button></td>
+    </tr>
+  `).join('');
+}
+
+async function delTunnel(id) {
+  await fetch('/api/tunnels/' + encodeURIComponent(id), { method: 'DELETE' });
+  refreshState();
+}
+
+function escapeHtml(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+async function directImport() {
+  const fd = new FormData();
+  const files = document.getElementById('imp-file').files;
+  for (const f of files) fd.append('file', f);
+  const txt = document.getElementById('imp-text').value;
+  if (txt.trim()) fd.append('text', txt);
+  const r = await fetch('/api/tunnels/import', { method: 'POST', body: fd });
+  const j = await r.json();
+  alert(`Parsed: ${j.parsed || 0}, Added: ${j.added || 0}, Skipped dupes: ${j.skipped || 0}`);
+  refreshState();
+}
+
+async function startChecker() {
+  const fd = new FormData();
+  const files = document.getElementById('chk-file').files;
+  for (const f of files) fd.append('file', f);
+  const txt = document.getElementById('chk-text').value;
+  if (txt.trim()) fd.append('text', txt);
+  const r = await fetch('/api/checker/start', { method: 'POST', body: fd });
+  const j = await r.json();
+  if (!j.ok) alert(j.error || 'Failed');
+  pollChecker();
+}
+
+async function pollChecker() {
+  const r = await fetch('/api/checker/status');
+  const j = await r.json();
+  const p = j.progress;
+  const pct = p.total ? Math.round((p.checked / p.total) * 100) : 0;
+  document.getElementById('chk-bar').style.width = pct + '%';
+  document.getElementById('chk-info').textContent = `${p.phase} — ${p.checked}/${p.total} (${pct}%) | LIVE: ${p.live} | Res: ${p.residential} | ${p.items_per_sec} item/s`;
+  document.getElementById('tbl-checker').innerHTML = (p.results || []).slice(0, 200).map(x => `
+    <tr>
+      <td>${x.protocol}</td>
+      <td>${escapeHtml(x.label).slice(0, 38)}</td>
+      <td><span class="badge ${x.live ? 'LIVE' : 'DEAD_UPSTREAM'}">${x.live ? 'LIVE' : escapeHtml(x.error).slice(0, 24)}</span></td>
+      <td>${x.exit_ip || '-'}</td>
+      <td>${x.ip_type || '-'}</td>
+      <td>${x.country_code || ''} ${escapeHtml(x.isp || '').slice(0, 25)}</td>
+      <td>${x.latency_ms || '-'}</td>
+    </tr>
+  `).join('');
+  if (p.is_running) setTimeout(pollChecker, 800);
+}
+
+async function hotAdd(onlyRes) {
+  const j = await apiPost('/api/checker/hot-add', { only_residential: onlyRes });
+  alert(`Hot-Added ${j.added} tunnels (skipped ${j.skipped} dupes)`);
+}
+
+async function copyExport(fmt) {
+  const r = await fetch(`/api/export/proxies.txt?status=live&format=${fmt}`);
+  const txt = await r.text();
+  if (!txt.trim()) { alert('Tidak ada tunnel LIVE untuk diexport.'); return; }
+  await navigator.clipboard.writeText(txt);
+  alert(`Copied ${txt.split(/\n|\|/).length} proxies (${fmt})`);
+}
+
+async function load9HitsStatus() {
+  const r = await fetch('/api/9hits/status');
+  const j = await r.json();
+  const box = document.getElementById('nh-status-box');
+  if (!j.connected) {
+    box.innerHTML = `<span style="color:var(--warn)">Disconnected:</span> ${escapeHtml(j.error)} (${escapeHtml(j.api_url)})`;
+    document.getElementById('tbl-nh').innerHTML = '';
+    return;
+  }
+  const v = j.viewer || {};
+  box.innerHTML = `<span style="color:var(--ok)">Connected</span> | 9Hits v${v.app?.version || '?'} | Sessions: ${v.sessions?.running || 0}/${v.sessions?.total || 0} | Hits: ${v.hits || 0} | Points: ${v.points || 0}`;
+  document.getElementById('tbl-nh').innerHTML = (j.sessions || []).slice(0, 200).map(s => `
+    <tr>
+      <td>${s.id}</td>
+      <td>${escapeHtml(s.note)}</td>
+      <td>${s.proxy?.type || ''};${s.proxy?.server || ''}</td>
+      <td>${s.client?.ip || '-'} (${s.client?.country || ''})</td>
+      <td>${s.hits || 0}</td>
+      <td>${s.points || 0}</td>
+      <td>${s.status || '-'}</td>
+    </tr>
+  `).join('');
+}
+
+async function sync9Hits() {
+  const r = await apiPost('/api/9hits/sync', { prune_stale: true, auto_start: true });
+  alert(r.message || r.error || 'Done');
+  load9HitsStatus();
+}
+
+async function nhAction(act) {
+  const r = await apiPost('/api/9hits/sessions/' + act);
+  if (!r.ok) alert(r.error || 'Failed');
+  load9HitsStatus();
+}
+
+async function loadSettings() {
+  const r = await fetch('/api/settings');
+  const j = await r.json();
+  FULL_CFG = j.config || {};
+  for (const k of ['start_port','bind_host','max_xray_per_shard','checker_concurrency','ninehits_api_url','ninehits_api_key','ninehits_session_note','ninehits_max_sessions','proxy_user','proxy_pass','ninehits_dedupe_exit_ip','url_logger_enabled']) {
+    const el = document.getElementById('cfg-' + k);
+    if (el && FULL_CFG[k] !== undefined) el.value = String(FULL_CFG[k]);
+  }
+}
+
+async function saveSettings() {
+  const cfg = Object.assign({}, FULL_CFG);
+  cfg.start_port = Number(document.getElementById('cfg-start_port').value);
+  cfg.bind_host = document.getElementById('cfg-bind_host').value.trim();
+  cfg.max_xray_per_shard = Number(document.getElementById('cfg-max_xray_per_shard').value);
+  cfg.checker_concurrency = Number(document.getElementById('cfg-checker_concurrency').value);
+  cfg.ninehits_api_url = document.getElementById('cfg-ninehits_api_url').value.trim();
+  cfg.ninehits_api_key = document.getElementById('cfg-ninehits_api_key').value.trim();
+  cfg.ninehits_session_note = document.getElementById('cfg-ninehits_session_note').value.trim();
+  cfg.ninehits_max_sessions = Number(document.getElementById('cfg-ninehits_max_sessions').value);
+  cfg.proxy_user = document.getElementById('cfg-proxy_user').value;
+  cfg.proxy_pass = document.getElementById('cfg-proxy_pass').value;
+  cfg.ninehits_dedupe_exit_ip = document.getElementById('cfg-ninehits_dedupe_exit_ip').value === 'true';
+  cfg.url_logger_enabled = document.getElementById('cfg-url_logger_enabled').value === 'true';
+  await apiPost('/api/settings', cfg);
+  alert('Settings saved.');
+}
+
+refreshState();
+setInterval(refreshState, 4000);
+</script>
+</body>
+</html>

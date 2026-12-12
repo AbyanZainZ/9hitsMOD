@@ -1,0 +1,9 @@
+[package]
+name = "may-shim"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-overhead native Chromium wrapper injecting 9Hits adblock-plugin"
+
+[[bin]]
+name = "may-shim"
+path = "src/main.rs"

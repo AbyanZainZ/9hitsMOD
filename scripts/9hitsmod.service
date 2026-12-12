@@ -1,0 +1,15 @@
+[Unit]
+Description=9hitsMOD Pure-Rust TunnelBridge & 9Hits Sync
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/9hitsmod
+ExecStart=/opt/9hitsmod/bin/ninehits-mod --base-dir /opt/9hitsmod
+Restart=always
+RestartSec=5
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target
