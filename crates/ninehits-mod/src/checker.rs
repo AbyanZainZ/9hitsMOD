@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{RwLock, Semaphore};
+use tokio::task::JoinSet;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -345,6 +346,21 @@ impl BulkCheckerState {
     }
 }
 
+async fn flush_progress(
+    checker: &BulkCheckerState,
+    started_at: Instant,
+    all_results: &[BulkCheckItem],
+) {
+    let elapsed = started_at.elapsed().as_secs_f64().max(0.1);
+    let live_cnt = all_results.iter().filter(|r| r.live).count();
+    let mut p = checker.progress.write().await;
+    p.checked = all_results.len();
+    p.live = live_cnt;
+    p.dead = all_results.len() - live_cnt;
+    p.items_per_sec = (all_results.len() as f64 / elapsed * 10.0).round() / 10.0;
+    p.results = all_results.to_vec();
+}
+
 pub async fn run_bulk_check(
     checker: Arc<BulkCheckerState>,
     base_dir: std::path::PathBuf,
@@ -432,12 +448,12 @@ pub async fn run_bulk_check(
                     }
                 }
 
-                let mut handles = Vec::with_capacity(chunk.len());
+                let mut set = JoinSet::new();
                 for (i, item) in chunk.iter().cloned().enumerate() {
                     let port = base_port + i as u16;
                     let sem_c = sem.clone();
                     let checker_c = checker.clone();
-                    handles.push(tokio::spawn(async move {
+                    set.spawn(async move {
                         let _permit = sem_c.acquire_owned().await.ok();
                         if checker_c.cancel_flag.load(Ordering::Relaxed) {
                             return BulkCheckItem {
@@ -476,12 +492,20 @@ pub async fn run_bulk_check(
                                 ..Default::default()
                             },
                         }
-                    }));
+                    });
                 }
 
-                for h in handles {
-                    if let Ok(res) = h.await {
-                        all_results.push(res);
+                let mut last_flush = Instant::now();
+                let mut since_flush = 0usize;
+                while let Some(res) = set.join_next().await {
+                    if let Ok(item_res) = res {
+                        all_results.push(item_res);
+                        since_flush += 1;
+                        if since_flush >= 5 || last_flush.elapsed() >= Duration::from_millis(400) {
+                            flush_progress(&checker, started_at, &all_results).await;
+                            since_flush = 0;
+                            last_flush = Instant::now();
+                        }
                     }
                 }
 
@@ -491,13 +515,7 @@ pub async fn run_bulk_check(
                 }
                 let _ = fs::remove_file(&conf_path);
 
-                let elapsed = started_at.elapsed().as_secs_f64().max(0.1);
-                let live_cnt = all_results.iter().filter(|r| r.live).count();
-                let mut p = checker.progress.write().await;
-                p.checked = all_results.len();
-                p.live = live_cnt;
-                p.dead = all_results.len() - live_cnt;
-                p.items_per_sec = (all_results.len() as f64 / elapsed * 10.0).round() / 10.0;
+                flush_progress(&checker, started_at, &all_results).await;
 
                 base_port += shard_size as u16;
                 if base_port > 23700 {
@@ -524,14 +542,14 @@ pub async fn run_bulk_check(
     if !wg_items.is_empty() {
         if let Some(wb) = wp_bin.as_ref() {
             let sem = Arc::new(Semaphore::new(24));
-            let mut handles = Vec::with_capacity(wg_items.len());
+            let mut set = JoinSet::new();
             for (idx, item) in wg_items.into_iter().enumerate() {
                 let port = 23800 + (idx % 100) as u16;
                 let sem_c = sem.clone();
                 let wb_c = wb.clone();
                 let tmp_c = tmp_dir.clone();
                 let checker_c = checker.clone();
-                handles.push(tokio::spawn(async move {
+                set.spawn(async move {
                     let _permit = sem_c.acquire_owned().await.ok();
                     if checker_c.cancel_flag.load(Ordering::Relaxed) {
                         return BulkCheckItem {
@@ -609,13 +627,22 @@ pub async fn run_bulk_check(
                             ..Default::default()
                         },
                     }
-                }));
+                });
             }
-            for h in handles {
-                if let Ok(res) = h.await {
-                    all_results.push(res);
+            let mut last_flush = Instant::now();
+            let mut since_flush = 0usize;
+            while let Some(res) = set.join_next().await {
+                if let Ok(item_res) = res {
+                    all_results.push(item_res);
+                    since_flush += 1;
+                    if since_flush >= 5 || last_flush.elapsed() >= Duration::from_millis(400) {
+                        flush_progress(&checker, started_at, &all_results).await;
+                        since_flush = 0;
+                        last_flush = Instant::now();
+                    }
                 }
             }
+            flush_progress(&checker, started_at, &all_results).await;
         }
     }
 
@@ -739,12 +766,21 @@ pub async fn check_all_active_tunnels(shared: &SharedEngine) -> usize {
     live_count
 }
 
-pub fn bulk_items_to_tunnel_records(items: &[BulkCheckItem], only_residential: bool) -> Vec<TunnelRecord> {
+pub fn bulk_items_to_tunnel_records_selected(
+    items: &[BulkCheckItem],
+    only_residential: bool,
+    selected_ids: Option<&HashSet<String>>,
+) -> Vec<TunnelRecord> {
+    let filter_ids = selected_ids.filter(|s| !s.is_empty());
     items
         .iter()
         .filter(|i| {
-            i.live
-                && (!only_residential || i.ip_type == "Residential" || i.ip_type == "Mobile")
+            if let Some(set) = filter_ids {
+                i.live && set.contains(&i.id)
+            } else {
+                i.live
+                    && (!only_residential || i.ip_type == "Residential" || i.ip_type == "Mobile")
+            }
         })
         .map(|i| TunnelRecord {
             id: i.id.clone(),
@@ -780,5 +816,36 @@ mod tests {
             Some("198.51.100.2".into())
         );
         assert_eq!(extract_ip_from_http_body("<html>429 Too Many Requests</html>"), None);
+    }
+
+    #[test]
+    fn selected_ids_filters_only_live_selected_items() {
+        let items = vec![
+            BulkCheckItem {
+                id: "live_dc".into(),
+                live: true,
+                ip_type: "Hosting/DC".into(),
+                ..Default::default()
+            },
+            BulkCheckItem {
+                id: "dead_sel".into(),
+                live: false,
+                ip_type: "Residential".into(),
+                ..Default::default()
+            },
+            BulkCheckItem {
+                id: "live_unselected".into(),
+                live: true,
+                ip_type: "Residential".into(),
+                ..Default::default()
+            },
+        ];
+        let mut selected = HashSet::new();
+        selected.insert("live_dc".to_string());
+        selected.insert("dead_sel".to_string());
+
+        let out = bulk_items_to_tunnel_records_selected(&items, true, Some(&selected));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].id, "live_dc");
     }
 }

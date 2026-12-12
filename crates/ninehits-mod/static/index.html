@@ -414,6 +414,7 @@
       <button type="button" class="btn btn-danger" onclick="runButtonAction(this, 'Stopping...', () => postAndNotify('/api/tunnels/stop', undefined, () => 'All tunnels stopped'))">Stop All</button>
       <button type="button" class="btn" onclick="runButtonAction(this, 'Probing...', () => postAndNotify('/api/tunnels/check-active', undefined, r => `Active probe complete: ${r.live} LIVE`))">Probe Active Ports</button>
       <button type="button" class="btn" onclick="runButtonAction(this, 'Clearing...', () => postAndNotify('/api/tunnels/clear-dead', undefined, r => `Removed ${r.removed} dead tunnels`))">Clear Dead</button>
+      <button type="button" class="btn" onclick="runButtonAction(this, 'Clearing...', () => postAndNotify('/api/tunnels/clear-unused', undefined, r => `Removed ${r.removed} unused tunnels (kept ${r.kept})`))">Clear Unused Ports</button>
       <button type="button" class="btn btn-primary" onclick="runButtonAction(this, 'Copying...', () => copyExport('9hits'))">Copy 9Hits Import List</button>
       <button type="button" class="btn" onclick="runButtonAction(this, 'Downloading...', () => downloadExport('9hits'))">Export .txt</button>
     </div>
@@ -473,7 +474,7 @@
             <th style="width:110px"><div class="th-inner"><button type="button" class="th-sort" data-sort="ip_type" onclick="toggleTunnelSort('ip_type')"><span>Type</span><span class="sort-ind" id="tsort-ip_type"></span></button></div></th>
             <th style="width:210px"><div class="th-inner"><button type="button" class="th-sort" data-sort="country_code" onclick="toggleTunnelSort('country_code')"><span>Country / ISP</span><span class="sort-ind" id="tsort-country_code"></span></button></div></th>
             <th style="width:92px"><div class="th-inner"><button type="button" class="th-sort" data-sort="latency_ms" onclick="toggleTunnelSort('latency_ms')"><span>Latency</span><span class="sort-ind" id="tsort-latency_ms"></span></button></div></th>
-            <th style="width:86px"><div class="th-inner"><span class="th-static">Action</span></div></th>
+            <th style="width:132px"><div class="th-inner"><span class="th-static">Action</span></div></th>
           </tr>
         </thead>
         <tbody id="tbl-tunnels">
@@ -489,10 +490,12 @@
         <label for="chk-file">Archive or Config Files (.zip, .rar, .txt, .conf, .json)</label>
         <input type="file" id="chk-file" multiple accept=".zip,.rar,.txt,.conf,.json,.wg" onchange="updateFileSummary('chk-file', 'chk-file-meta')" />
       </div>
-      <button type="button" class="btn btn-primary" onclick="runButtonAction(this, 'Uploading...', startChecker)">Start Bulk Check</button>
+      <button type="button" id="btn-start-check" class="btn btn-primary" onclick="runButtonAction(this, 'Uploading...', startChecker)">Start Bulk Check</button>
       <button type="button" class="btn btn-danger" onclick="runButtonAction(this, 'Stopping...', () => postAndNotify('/api/checker/stop', undefined, () => 'Bulk checker stop requested'))">Stop</button>
       <button type="button" class="btn btn-ok" onclick="runButtonAction(this, 'Adding...', () => hotAdd(false))">Hot-Add LIVE</button>
       <button type="button" class="btn" onclick="runButtonAction(this, 'Adding...', () => hotAdd(true))">Hot-Add Residential</button>
+      <button type="button" id="btn-hot-add-sel" class="btn btn-ok" onclick="runButtonAction(this, 'Adding...', hotAddSelected)">Hot-Add Selected</button>
+      <button type="button" class="btn btn-danger" onclick="runButtonAction(this, 'Removing...', removeDeadChecker)">Remove Dead</button>
     </div>
     <div id="chk-file-meta" class="subtitle" style="margin-bottom:8px;">No file selected.</div>
     <div class="field-group">
@@ -511,21 +514,43 @@
       </div>
     </div>
 
+    <div class="toolbar">
+      <div class="field-group">
+        <label for="chk-search">Search</label>
+        <input id="chk-search" type="text" placeholder="Label, IP, ISP, protocol..." oninput="renderCheckerResults()" />
+      </div>
+      <div class="field-group">
+        <label for="chk-filter">Filter</label>
+        <select id="chk-filter" onchange="renderCheckerResults()">
+          <option value="">All Results</option>
+          <option value="live">LIVE only</option>
+          <option value="res">Residential / Mobile</option>
+          <option value="dead">DEAD only</option>
+        </select>
+      </div>
+      <div class="toolbar-end">
+        <span class="subtitle mono" id="chk-selected-count">0 selected</span>
+        <button type="button" class="btn btn-sm" onclick="selectVisibleLiveChecker()">Select LIVE</button>
+        <button type="button" class="btn btn-sm" onclick="clearCheckerSelection()">Clear Selection</button>
+      </div>
+    </div>
+
     <div class="table-wrap" style="max-height:400px;">
       <table id="tbl-checker-table">
         <thead>
           <tr>
-            <th style="width:105px"><div class="th-inner"><span class="th-static">Protocol</span></div></th>
-            <th style="width:220px"><div class="th-inner"><span class="th-static">Label</span></div></th>
-            <th style="width:130px"><div class="th-inner"><span class="th-static">Result</span></div></th>
-            <th style="width:138px"><div class="th-inner"><span class="th-static">Exit IP</span></div></th>
-            <th style="width:110px"><div class="th-inner"><span class="th-static">Type</span></div></th>
-            <th style="width:210px"><div class="th-inner"><span class="th-static">Country / ISP</span></div></th>
-            <th style="width:86px"><div class="th-inner"><span class="th-static">Latency</span></div></th>
+            <th style="width:38px"><div class="th-inner"><span class="th-static" style="text-align:center;padding:7px 4px;"><input type="checkbox" id="chk-select-all" aria-label="Select all visible checker rows" onchange="toggleCheckerSelectAll(this)" /></span></div></th>
+            <th style="width:105px"><div class="th-inner"><button type="button" class="th-sort" data-sort="protocol" onclick="toggleChkSort('protocol')"><span>Protocol</span><span class="sort-ind" id="csort-protocol"></span></button></div></th>
+            <th style="width:220px"><div class="th-inner"><button type="button" class="th-sort" data-sort="label" onclick="toggleChkSort('label')"><span>Label</span><span class="sort-ind" id="csort-label"></span></button></div></th>
+            <th style="width:130px" aria-sort="descending"><div class="th-inner"><button type="button" class="th-sort" data-sort="live" data-active="true" onclick="toggleChkSort('live')"><span>Result</span><span class="sort-ind" id="csort-live">&#9660;</span></button></div></th>
+            <th style="width:138px"><div class="th-inner"><button type="button" class="th-sort" data-sort="exit_ip" onclick="toggleChkSort('exit_ip')"><span>Exit IP</span><span class="sort-ind" id="csort-exit_ip"></span></button></div></th>
+            <th style="width:110px"><div class="th-inner"><button type="button" class="th-sort" data-sort="ip_type" onclick="toggleChkSort('ip_type')"><span>Type</span><span class="sort-ind" id="csort-ip_type"></span></button></div></th>
+            <th style="width:210px"><div class="th-inner"><button type="button" class="th-sort" data-sort="country_code" onclick="toggleChkSort('country_code')"><span>Country / ISP</span><span class="sort-ind" id="csort-country_code"></span></button></div></th>
+            <th style="width:86px"><div class="th-inner"><button type="button" class="th-sort" data-sort="latency_ms" onclick="toggleChkSort('latency_ms')"><span>Latency</span><span class="sort-ind" id="csort-latency_ms"></span></button></div></th>
           </tr>
         </thead>
         <tbody id="tbl-checker">
-          <tr><td colspan="7"><div class="empty-state"><strong>No check results yet</strong>Upload Omni_Xray_AllPools_4.zip or paste configs above to probe them before adding.</div></td></tr>
+          <tr><td colspan="8"><div class="empty-state"><strong>No check results yet</strong>Upload Omni_Xray_AllPools_4.zip or paste configs above to probe them before adding.</div></td></tr>
         </tbody>
       </table>
     </div>
@@ -637,9 +662,11 @@
 <div id="toast-stack" role="status" aria-live="polite"></div>
 
 <script>
-const STATE = { tunnels: [], nhSessions: [], sys: null, logs: [] };
+const STATE = { tunnels: [], nhSessions: [], checkerResults: [], sys: null, logs: [] };
 let TUNNEL_SORT = { col: 'assigned_port', dir: 'asc' };
 let NH_SORT = { col: 'hits', dir: 'desc' };
+let CHK_SORT = { col: 'live', dir: 'desc' };
+const CHECKER_SELECTED_IDS = new Set();
 let FULL_CFG = {};
 let ACTIVE_TAB = localStorage.getItem('nhm_active_tab') || 'tunnels';
 let NH_LIVE_ENABLED = true;
@@ -887,7 +914,12 @@ function renderTunnels() {
     return;
   }
 
-  tbody.innerHTML = shown.map(t => `
+  tbody.innerHTML = shown.map(t => {
+    const tid = escapeHtml(t.id);
+    const startBtn = t.status !== 'LIVE'
+      ? `<button type="button" class="btn btn-sm btn-ok" aria-label="Start tunnel port ${t.assigned_port}" onclick="runButtonAction(this, '...', () => startTunnel('${tid}'))">Start</button>`
+      : '';
+    return `
     <tr>
       <td class="mono"><strong>${t.assigned_port}</strong></td>
       <td>${escapeHtml(t.protocol)}</td>
@@ -897,9 +929,10 @@ function renderTunnels() {
       <td>${escapeHtml(t.ip_type || '-')}</td>
       <td title="${escapeHtml(t.isp || '')}">${escapeHtml(t.country_code || '')} ${escapeHtml(t.isp || '')}</td>
       <td class="mono num">${t.latency_ms ? t.latency_ms + ' ms' : '-'}</td>
-      <td><button type="button" class="btn btn-sm btn-danger" aria-label="Delete tunnel port ${t.assigned_port}" onclick="runButtonAction(this, '...', () => delTunnel('${escapeHtml(t.id)}'))">Delete</button></td>
+      <td><div style="display:flex;gap:4px;">${startBtn}<button type="button" class="btn btn-sm btn-danger" aria-label="Delete tunnel port ${t.assigned_port}" onclick="runButtonAction(this, '...', () => delTunnel('${tid}'))">Delete</button></div></td>
     </tr>
-  `).join('');
+  `;
+  }).join('');
 }
 
 async function postAndNotify(url, body, okMsgFn) {
@@ -912,6 +945,12 @@ async function postAndNotify(url, body, okMsgFn) {
   await refreshState();
   showToast(okMsgFn(j), 'ok');
   return j;
+}
+
+async function startTunnel(id) {
+  const j = await fetchJson('/api/tunnels/' + encodeURIComponent(id) + '/start', { method: 'POST' });
+  await refreshState();
+  showToast(`Started port ${j.port}.`, 'ok');
 }
 
 async function delTunnel(id) {
@@ -956,26 +995,150 @@ async function pollCheckerOnce() {
     document.getElementById('chk-pct').textContent = pct + '%';
     if (p.total > 0 || p.is_running) {
       document.getElementById('chk-info').textContent = `${p.phase} : ${p.checked}/${p.total} | LIVE: ${p.live} | Res: ${p.residential} | ${p.items_per_sec} item/s`;
+    } else {
+      document.getElementById('chk-info').textContent = 'Idle. Select a file or paste nodes, then click Start Bulk Check.';
     }
-    const tbody = document.getElementById('tbl-checker');
-    const rows = (p.results || []).slice(0, 200);
-    if (rows.length) {
-      tbody.innerHTML = rows.map(x => `
-        <tr>
-          <td>${escapeHtml(x.protocol)}</td>
-          <td>${escapeHtml(x.label).slice(0, 38)}</td>
-          <td><span class="badge ${x.live ? 'badge-ok' : 'badge-err'}">${x.live ? 'LIVE' : escapeHtml(x.error || 'DEAD').slice(0, 24)}</span></td>
-          <td class="mono">${escapeHtml(x.exit_ip || '-')}</td>
-          <td>${escapeHtml(x.ip_type || '-')}</td>
-          <td>${escapeHtml(x.country_code || '')} ${escapeHtml(x.isp || '').slice(0, 25)}</td>
-          <td class="mono">${x.latency_ms ? x.latency_ms + ' ms' : '-'}</td>
-        </tr>
-      `).join('');
+    const startBtn = document.getElementById('btn-start-check');
+    if (startBtn && startBtn.getAttribute('aria-busy') !== 'true') {
+      startBtn.disabled = Boolean(p.is_running);
+      startBtn.textContent = p.is_running ? 'Checking...' : 'Start Bulk Check';
     }
+    STATE.checkerResults = p.results || [];
+    const validIds = new Set(STATE.checkerResults.map(x => x.id));
+    for (const id of CHECKER_SELECTED_IDS) {
+      if (!validIds.has(id)) CHECKER_SELECTED_IDS.delete(id);
+    }
+    renderCheckerResults();
     if (p.is_running) {
       CHECKER_POLL_TIMER = setTimeout(pollCheckerOnce, 800);
     }
   } catch (_) {}
+}
+
+function toggleChkSort(col) {
+  if (CHK_SORT.col === col) {
+    CHK_SORT.dir = CHK_SORT.dir === 'asc' ? 'desc' : 'asc';
+  } else {
+    CHK_SORT.col = col;
+    CHK_SORT.dir = col === 'live' ? 'desc' : 'asc';
+  }
+  document.querySelectorAll('#tbl-checker-table .th-sort').forEach(b => {
+    const k = b.getAttribute('data-sort');
+    const ind = document.getElementById('csort-' + k);
+    const active = k === CHK_SORT.col;
+    b.setAttribute('data-active', String(active));
+    b.closest('th').setAttribute('aria-sort', active ? (CHK_SORT.dir === 'asc' ? 'ascending' : 'descending') : 'none');
+    if (ind) ind.innerHTML = active ? (CHK_SORT.dir === 'asc' ? '&#9650;' : '&#9660;') : '';
+  });
+  renderCheckerResults();
+}
+
+function getFilteredCheckerResults() {
+  const q = (document.getElementById('chk-search')?.value || '').trim().toLowerCase();
+  const flt = document.getElementById('chk-filter')?.value || '';
+  const all = STATE.checkerResults || [];
+  const filtered = all.filter(x => {
+    if (flt === 'live' && !x.live) return false;
+    if (flt === 'dead' && x.live) return false;
+    if (flt === 'res' && (!x.live || !/residential|mobile/i.test(x.ip_type || ''))) return false;
+    if (q) {
+      const hay = `${x.protocol || ''} ${x.label || ''} ${x.exit_ip || ''} ${x.isp || ''} ${x.country_code || ''} ${x.ip_type || ''} ${x.error || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const mult = CHK_SORT.dir === 'asc' ? 1 : -1;
+  const col = CHK_SORT.col;
+  filtered.sort((a, b) => {
+    if (col === 'live') {
+      const diff = (a.live ? 1 : 0) - (b.live ? 1 : 0);
+      if (diff !== 0) return diff * mult;
+      return Number(a.latency_ms || 999999) - Number(b.latency_ms || 999999);
+    }
+    if (col === 'latency_ms') {
+      const av = Number(a.latency_ms || 999999);
+      const bv = Number(b.latency_ms || 999999);
+      return (av - bv) * mult;
+    }
+    const as = String(a[col] || '').toLowerCase();
+    const bs = String(b[col] || '').toLowerCase();
+    return as.localeCompare(bs) * mult;
+  });
+  return filtered;
+}
+
+function syncCheckerSelectionUi(visibleRows) {
+  const countEl = document.getElementById('chk-selected-count');
+  if (countEl) countEl.textContent = `${CHECKER_SELECTED_IDS.size} selected`;
+  const selectAllEl = document.getElementById('chk-select-all');
+  if (!selectAllEl) return;
+  const rows = visibleRows || getFilteredCheckerResults().slice(0, 500);
+  const selectedVisible = rows.filter(x => CHECKER_SELECTED_IDS.has(x.id)).length;
+  selectAllEl.checked = rows.length > 0 && selectedVisible === rows.length;
+  selectAllEl.indeterminate = selectedVisible > 0 && selectedVisible < rows.length;
+}
+
+function renderCheckerResults() {
+  const tbody = document.getElementById('tbl-checker');
+  const all = STATE.checkerResults || [];
+  if (!all.length) {
+    tbody.innerHTML = `<tr><td colspan="8"><div class="empty-state"><strong>No check results yet</strong>Upload Omni_Xray_AllPools_4.zip or paste configs above to probe them before adding.</div></td></tr>`;
+    syncCheckerSelectionUi([]);
+    return;
+  }
+  const filtered = getFilteredCheckerResults();
+  if (!filtered.length) {
+    tbody.innerHTML = `<tr><td colspan="8"><div class="empty-state"><strong>No results match the active filter</strong>Adjust search or filter options to see matching rows.</div></td></tr>`;
+    syncCheckerSelectionUi([]);
+    return;
+  }
+  const shown = filtered.slice(0, 500);
+  tbody.innerHTML = shown.map(x => {
+    const xid = escapeHtml(x.id);
+    const checked = CHECKER_SELECTED_IDS.has(x.id) ? 'checked' : '';
+    return `
+      <tr>
+        <td style="text-align:center;"><input type="checkbox" aria-label="Select ${escapeHtml(x.label || x.id)}" ${checked} onchange="toggleCheckerRow('${xid}', this.checked)" /></td>
+        <td>${escapeHtml(x.protocol)}</td>
+        <td title="${escapeHtml(x.label)}">${escapeHtml(x.label)}</td>
+        <td><span class="badge ${x.live ? 'badge-ok' : 'badge-err'}">${x.live ? 'LIVE' : escapeHtml(x.error || 'DEAD').slice(0, 24)}</span></td>
+        <td class="mono">${escapeHtml(x.exit_ip || '-')}</td>
+        <td>${escapeHtml(x.ip_type || '-')}</td>
+        <td title="${escapeHtml(x.isp || '')}">${escapeHtml(x.country_code || '')} ${escapeHtml(x.isp || '')}</td>
+        <td class="mono num">${x.latency_ms ? x.latency_ms + ' ms' : '-'}</td>
+      </tr>
+    `;
+  }).join('');
+  syncCheckerSelectionUi(shown);
+}
+
+function toggleCheckerRow(id, checked) {
+  if (checked) CHECKER_SELECTED_IDS.add(id);
+  else CHECKER_SELECTED_IDS.delete(id);
+  syncCheckerSelectionUi();
+}
+
+function toggleCheckerSelectAll(el) {
+  const shown = getFilteredCheckerResults().slice(0, 500);
+  for (const x of shown) {
+    if (el.checked) CHECKER_SELECTED_IDS.add(x.id);
+    else CHECKER_SELECTED_IDS.delete(x.id);
+  }
+  renderCheckerResults();
+}
+
+function selectVisibleLiveChecker() {
+  const shown = getFilteredCheckerResults().slice(0, 500);
+  for (const x of shown) {
+    if (x.live) CHECKER_SELECTED_IDS.add(x.id);
+  }
+  renderCheckerResults();
+}
+
+function clearCheckerSelection() {
+  CHECKER_SELECTED_IDS.clear();
+  renderCheckerResults();
 }
 
 async function hotAdd(onlyRes) {
@@ -985,7 +1148,27 @@ async function hotAdd(onlyRes) {
     body: JSON.stringify({ only_residential: onlyRes })
   });
   await refreshState();
-  showToast(`Hot-added ${j.added} tunnels (skipped ${j.skipped} duplicates).`, 'ok');
+  showToast(`Hot-added ${j.added} tunnels and started ${j.started || 0} ports (skipped ${j.skipped} duplicates).`, 'ok');
+}
+
+async function hotAddSelected() {
+  if (CHECKER_SELECTED_IDS.size === 0) {
+    showToast('Select at least one LIVE proxy first.', 'err');
+    return;
+  }
+  const j = await fetchJson('/api/checker/hot-add', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids: Array.from(CHECKER_SELECTED_IDS) })
+  });
+  await refreshState();
+  showToast(`Hot-added ${j.added} tunnels and started ${j.started || 0} ports (skipped ${j.skipped} dupes).`, 'ok');
+}
+
+async function removeDeadChecker() {
+  const j = await fetchJson('/api/checker/remove-dead', { method: 'POST' });
+  await pollCheckerOnce();
+  showToast(`Removed ${j.removed} dead proxies from checker.`, 'ok');
 }
 
 async function copyExport(fmt) {

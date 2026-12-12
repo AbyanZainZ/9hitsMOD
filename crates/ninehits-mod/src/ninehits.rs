@@ -496,6 +496,44 @@ pub fn extract_local_port(server: &str) -> Option<u16> {
     (port > 0).then_some(port)
 }
 
+pub async fn fetch_active_ninehits_ports(cfg: &AppConfig) -> Option<HashSet<u16>> {
+    let api_key = cfg.ninehits_api_key.trim();
+    if api_key.is_empty() {
+        return None;
+    }
+    let client = build_http_client();
+    let resp = nh_get(&client, cfg.ninehits_api_url.trim(), api_key, "/v1/sessions?limit=1000")
+        .await
+        .ok()?;
+    let mut ports = HashSet::new();
+    if let Some(items) = resp
+        .get("data")
+        .and_then(|d| d.get("items"))
+        .and_then(Value::as_array)
+    {
+        for item in items {
+            let proxy_type = item
+                .get("proxy")
+                .and_then(|p| p.get("type"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if proxy_type.eq_ignore_ascii_case("system") {
+                continue;
+            }
+            if let Some(srv) = item
+                .get("proxy")
+                .and_then(|p| p.get("server"))
+                .and_then(Value::as_str)
+            {
+                if let Some(port) = extract_local_port(srv) {
+                    ports.insert(port);
+                }
+            }
+        }
+    }
+    Some(ports)
+}
+
 pub async fn auto_clean_duplicate_sessions(engine: &SharedEngine) -> usize {
     let cfg = { engine.read().await.config.clone() };
     let api_key = cfg.ninehits_api_key.trim();

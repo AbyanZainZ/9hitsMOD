@@ -1,13 +1,16 @@
 use crate::checker::{
-    bulk_items_to_tunnel_records, check_all_active_tunnels, run_bulk_check, BulkCheckerState,
+    bulk_items_to_tunnel_records_selected, check_all_active_tunnels, run_bulk_check,
+    BulkCheckerState,
 };
 use crate::config::AppConfig;
 use crate::engine::{
-    is_residential_type, sample_system_metrics, start_all_tunnels, stop_all_tunnels, SharedEngine,
+    is_residential_type, sample_system_metrics, start_all_tunnels, start_missing_tunnels,
+    start_single_tunnel, stop_all_tunnels, SharedEngine,
 };
 use crate::ninehits::{
-    fetch_ninehits_status, format_proxy_lines, select_tunnels_for_9hits, session_bulk_action,
-    session_ids_action, sync_tunnels_to_ninehits, SyncRequest,
+    fetch_active_ninehits_ports, fetch_ninehits_status, format_proxy_lines,
+    select_tunnels_for_9hits, session_bulk_action, session_ids_action, sync_tunnels_to_ninehits,
+    SyncRequest,
 };
 use crate::parser::{parse_text_content, parse_uploaded_files};
 use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Path, Query, Request, State};
@@ -46,10 +49,13 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/tunnels/stop", post(stop_tunnels))
         .route("/api/tunnels/check-active", post(check_active_tunnels))
         .route("/api/tunnels/clear-dead", post(clear_dead))
+        .route("/api/tunnels/clear-unused", post(clear_unused_tunnels))
+        .route("/api/tunnels/:id/start", post(start_single_tunnel_handler))
         .route("/api/tunnels/:id", delete(delete_tunnel))
         .route("/api/checker/start", post(start_checker))
         .route("/api/checker/status", get(checker_status))
         .route("/api/checker/stop", post(stop_checker))
+        .route("/api/checker/remove-dead", post(remove_dead_checker))
         .route("/api/checker/hot-add", post(hot_add_checker))
         .route("/api/export/proxies.txt", get(export_proxies_txt))
         .route("/api/9hits/status", get(ninehits_status))
@@ -271,6 +277,44 @@ async fn clear_dead(State(state): State<AppState>) -> Json<Value> {
     Json(json!({ "ok": true, "removed": removed }))
 }
 
+async fn clear_unused_tunnels(State(state): State<AppState>) -> Json<Value> {
+    let cfg = { state.engine.read().await.config.clone() };
+    let nh_ports = fetch_active_ninehits_ports(&cfg).await;
+    let (removed, kept, mode) = {
+        let mut st = state.engine.write().await;
+        let (removed, mode) = match nh_ports {
+            Some(ports) if !ports.is_empty() => (st.clear_unused(&ports), "ninehits"),
+            _ => {
+                let active = st.active_ports_set();
+                (st.clear_unused(&active), "stopped")
+            }
+        };
+        let kept = st.tunnels.len();
+        st.push_log(format!(
+            "[CLEANUP] Removed {removed} unused tunnel(s) (kept {kept}, mode: {mode})"
+        ));
+        (removed, kept, mode)
+    };
+    Json(json!({ "ok": true, "removed": removed, "kept": kept, "mode": mode }))
+}
+
+async fn start_single_tunnel_handler(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    match start_single_tunnel(&state.engine, &id).await {
+        Ok(port) => (StatusCode::OK, Json(json!({ "ok": true, "port": port }))),
+        Err(e) => {
+            let status = if e.starts_with("Tunnel not found") {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            (status, Json(json!({ "ok": false, "error": e })))
+        }
+    }
+}
+
 async fn delete_tunnel(State(state): State<AppState>, Path(id): Path<String>) -> Json<Value> {
     let mut st = state.engine.write().await;
     let ok = st.delete_tunnel(&id);
@@ -317,19 +361,49 @@ async fn stop_checker(State(state): State<AppState>) -> Json<Value> {
     Json(json!({ "ok": true }))
 }
 
+async fn remove_dead_checker(State(state): State<AppState>) -> impl IntoResponse {
+    let mut p = state.checker.progress.write().await;
+    if p.is_running {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({ "ok": false, "error": "Checker is currently running" })),
+        );
+    }
+    let before = p.results.len();
+    p.results.retain(|r| r.live);
+    let remaining = p.results.len();
+    let removed = before.saturating_sub(remaining);
+    p.dead = 0;
+    p.total = remaining;
+    p.checked = remaining;
+    p.live = remaining;
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "removed": removed, "remaining": remaining })),
+    )
+}
+
 #[derive(Deserialize)]
 struct HotAddReq {
     #[serde(default)]
     only_residential: bool,
+    #[serde(default)]
+    ids: Vec<String>,
 }
 
 async fn hot_add_checker(
     State(state): State<AppState>,
     Json(body): Json<HotAddReq>,
 ) -> Json<Value> {
+    let selected_ids: Option<HashSet<String>> =
+        (!body.ids.is_empty()).then(|| body.ids.into_iter().collect());
     let records = {
         let p = state.checker.progress.read().await;
-        bulk_items_to_tunnel_records(&p.results, body.only_residential)
+        bulk_items_to_tunnel_records_selected(
+            &p.results,
+            body.only_residential,
+            selected_ids.as_ref(),
+        )
     };
     let total_live = records.len();
     let (added, skipped) = {
@@ -341,7 +415,18 @@ async fn hot_add_checker(
         ));
         res
     };
-    Json(json!({ "ok": true, "candidates": total_live, "added": added, "skipped": skipped }))
+    let started = if added > 0 {
+        start_missing_tunnels(&state.engine).await.unwrap_or(0)
+    } else {
+        0
+    };
+    Json(json!({
+        "ok": true,
+        "candidates": total_live,
+        "added": added,
+        "skipped": skipped,
+        "started": started
+    }))
 }
 
 #[derive(Deserialize)]

@@ -507,6 +507,29 @@ impl EngineState {
         removed
     }
 
+    pub fn clear_unused(&mut self, keep_ports: &HashSet<u16>) -> usize {
+        let before = self.tunnels.len();
+        let remove_ids: Vec<String> = self
+            .tunnels
+            .iter()
+            .filter(|t| !keep_ports.contains(&t.assigned_port))
+            .map(|t| t.id.clone())
+            .collect();
+        for id in &remove_ids {
+            if let Some(mut wp) = self.wireproxies.remove(id) {
+                let _ = wp.child.kill();
+                let _ = wp.child.wait();
+                let _ = fs::remove_file(&wp.conf_path);
+            }
+        }
+        self.tunnels.retain(|t| keep_ports.contains(&t.assigned_port));
+        let removed = before - self.tunnels.len();
+        if removed > 0 {
+            self.save_store();
+        }
+        removed
+    }
+
     pub fn stop_children_only(&mut self) {
         for mut shard in self.xray_shards.drain(..) {
             let _ = shard.child.kill();
@@ -815,6 +838,341 @@ pub async fn start_all_tunnels(shared: &SharedEngine) -> Result<usize, String> {
         st.push_log(format!("[ENGINE] Started {count} local SOCKS5 ports"));
     }
     Ok(count)
+}
+
+pub async fn start_missing_tunnels(shared: &SharedEngine) -> Result<usize, String> {
+    let (base_dir, work_dir, cfg, missing) = {
+        let mut st = shared.write().await;
+        let active = st.active_ports_set();
+        let missing: Vec<TunnelRecord> = st
+            .tunnels
+            .iter()
+            .filter(|t| !active.contains(&t.assigned_port))
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            return Ok(0);
+        }
+        st.desired_running = true;
+        st.config.tunnels_auto_resume = true;
+        st.save_cfg();
+        let _ = fs::create_dir_all(&st.work_dir);
+        let missing_ports: HashSet<u16> = missing.iter().map(|t| t.assigned_port).collect();
+        for t in &mut st.tunnels {
+            if missing_ports.contains(&t.assigned_port) {
+                t.status = "STARTING".to_string();
+                t.last_error.clear();
+            }
+        }
+        st.save_store();
+        (st.base_dir.clone(), st.work_dir.clone(), st.config.clone(), missing)
+    };
+
+    let missing_ports: HashSet<u16> = missing.iter().map(|t| t.assigned_port).collect();
+    let xray_bin = find_binary(&base_dir, "xray");
+    let wp_bin = find_binary(&base_dir, "wireproxy");
+
+    let mut xray_entries: Vec<(u16, String)> = Vec::new();
+    let mut wg_items: Vec<TunnelRecord> = Vec::new();
+    for t in missing {
+        if t.protocol == "WireGuard" {
+            wg_items.push(t);
+        } else {
+            xray_entries.push((t.assigned_port, t.raw_config));
+        }
+    }
+
+    let shard_cap = cfg.max_xray_per_shard.clamp(1, 250);
+    let mut started_ports: HashSet<u16> = HashSet::new();
+    let mut new_shards: Vec<ManagedXrayShard> = Vec::new();
+    let mut new_wps: HashMap<String, ManagedWireProxy> = HashMap::new();
+
+    if !xray_entries.is_empty() {
+        let Some(xb) = xray_bin.as_ref() else {
+            let mut st = shared.write().await;
+            st.push_log("[ERROR] xray binary missing in bin/");
+            return Err("xray binary not found in bin/".to_string());
+        };
+        for (idx, chunk) in xray_entries.chunks(shard_cap).enumerate() {
+            if let Some(avail) = avail_ram_mb() {
+                if avail < cfg.ram_guard_min_mb as f64 {
+                    let mut st = shared.write().await;
+                    st.push_log(format!(
+                        "[RAM GUARD] Available RAM {avail:.0} MB < {} MB, stopping staging",
+                        cfg.ram_guard_min_mb
+                    ));
+                    break;
+                }
+            }
+            let shard_id = format!("hot_{}_{}", now_unix(), idx + 1);
+            let conf_path = work_dir.join(format!("xray_shard_{shard_id}.json"));
+            let (valid_chunk, rejected) = build_verified_xray_shard(
+                xb,
+                &conf_path,
+                chunk,
+                &cfg.bind_host,
+                &cfg.proxy_user,
+                &cfg.proxy_pass,
+            );
+            if !rejected.is_empty() {
+                let mut st = shared.write().await;
+                for (p, rsn) in &rejected {
+                    st.push_log(format!("[XRAY] Quarantined port {p}: {rsn}"));
+                }
+            }
+            if valid_chunk.is_empty() {
+                continue;
+            }
+            match spawn_xray_process(xb, &conf_path) {
+                Ok(child) => {
+                    let first_port = valid_chunk[0].0;
+                    if wait_port_open(&cfg.bind_host, first_port, 5).await {
+                        for (p, _) in &valid_chunk {
+                            started_ports.insert(*p);
+                        }
+                    }
+                    new_shards.push(ManagedXrayShard {
+                        shard_id,
+                        conf_path,
+                        entries: valid_chunk,
+                        child,
+                        backoff_idx: 0,
+                        next_retry_at: None,
+                    });
+                }
+                Err(e) => {
+                    let mut st = shared.write().await;
+                    st.push_log(format!("[XRAY] Spawn error shard {shard_id}: {e}"));
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(cfg.stage_batch_delay_ms)).await;
+        }
+    }
+
+    if !wg_items.is_empty() {
+        if let Some(wb) = wp_bin.as_ref() {
+            for (idx, item) in wg_items.into_iter().enumerate() {
+                if let Some(avail) = avail_ram_mb() {
+                    if avail < cfg.ram_guard_min_mb as f64 {
+                        break;
+                    }
+                }
+                let conf_path = work_dir.join(format!("wg_{}.conf", item.assigned_port));
+                let Some(ini) = build_wireproxy_config(
+                    &item.raw_config,
+                    item.assigned_port,
+                    &cfg.bind_host,
+                    &cfg.proxy_user,
+                    &cfg.proxy_pass,
+                ) else {
+                    continue;
+                };
+                if fs::write(&conf_path, ini).is_err() {
+                    continue;
+                }
+                if let Ok(child) = spawn_wireproxy_process(wb, &conf_path) {
+                    if wait_port_open(&cfg.bind_host, item.assigned_port, 5).await {
+                        started_ports.insert(item.assigned_port);
+                    }
+                    new_wps.insert(
+                        item.id.clone(),
+                        ManagedWireProxy {
+                            port: item.assigned_port,
+                            conf_path,
+                            raw_config: item.raw_config,
+                            child,
+                            backoff_idx: 0,
+                            next_retry_at: None,
+                        },
+                    );
+                }
+                if (idx + 1) % cfg.stage_batch_size.max(1) == 0 {
+                    tokio::time::sleep(Duration::from_millis(cfg.stage_batch_delay_ms)).await;
+                }
+            }
+        } else {
+            let mut st = shared.write().await;
+            st.push_log("[WARN] wireproxy binary missing; WireGuard tunnels skipped");
+        }
+    }
+
+    let count = started_ports.len();
+    {
+        let mut st = shared.write().await;
+        st.xray_shards.extend(new_shards);
+        st.wireproxies.extend(new_wps);
+        for t in &mut st.tunnels {
+            if !missing_ports.contains(&t.assigned_port) {
+                continue;
+            }
+            if started_ports.contains(&t.assigned_port) {
+                t.status = "LIVE".to_string();
+                t.last_error.clear();
+            } else {
+                t.status = "DEGRADED".to_string();
+                t.last_error = "Local port did not bind".to_string();
+            }
+        }
+        st.save_store();
+        st.push_log(format!("[ENGINE] Hot-started {count} new local SOCKS5 port(s)"));
+    }
+    Ok(count)
+}
+
+pub async fn start_single_tunnel(shared: &SharedEngine, tunnel_id: &str) -> Result<u16, String> {
+    let (base_dir, work_dir, cfg, tunnel) = {
+        let mut st = shared.write().await;
+        let active = st.active_ports_set();
+        let Some(pos) = st.tunnels.iter().position(|t| t.id == tunnel_id) else {
+            return Err(format!("Tunnel not found: {tunnel_id}"));
+        };
+        let port = st.tunnels[pos].assigned_port;
+        if active.contains(&port) {
+            st.tunnels[pos].status = "LIVE".to_string();
+            st.tunnels[pos].last_error.clear();
+            st.save_store();
+            return Ok(port);
+        }
+        st.desired_running = true;
+        st.config.tunnels_auto_resume = true;
+        st.save_cfg();
+        let _ = fs::create_dir_all(&st.work_dir);
+        st.tunnels[pos].status = "STARTING".to_string();
+        st.tunnels[pos].last_error.clear();
+        let t = st.tunnels[pos].clone();
+        st.save_store();
+        (st.base_dir.clone(), st.work_dir.clone(), st.config.clone(), t)
+    };
+
+    let port = tunnel.assigned_port;
+    if tunnel.protocol == "WireGuard" {
+        let Some(wb) = find_binary(&base_dir, "wireproxy") else {
+            let mut st = shared.write().await;
+            if let Some(t) = st.tunnels.iter_mut().find(|t| t.id == tunnel_id) {
+                t.status = "DEGRADED".to_string();
+                t.last_error = "wireproxy binary missing".to_string();
+            }
+            st.save_store();
+            return Err("wireproxy binary not found in bin/".to_string());
+        };
+        let conf_path = work_dir.join(format!("wg_{port}.conf"));
+        let Some(ini) = build_wireproxy_config(
+            &tunnel.raw_config,
+            port,
+            &cfg.bind_host,
+            &cfg.proxy_user,
+            &cfg.proxy_pass,
+        ) else {
+            let mut st = shared.write().await;
+            if let Some(t) = st.tunnels.iter_mut().find(|t| t.id == tunnel_id) {
+                t.status = "DEGRADED".to_string();
+                t.last_error = "Invalid WireGuard config".to_string();
+            }
+            st.save_store();
+            return Err("Invalid WireGuard config".to_string());
+        };
+        if let Err(e) = fs::write(&conf_path, ini) {
+            return Err(format!("Failed to write wireproxy config: {e}"));
+        }
+        let mut child = spawn_wireproxy_process(&wb, &conf_path)
+            .map_err(|e| format!("Wireproxy spawn failed: {e}"))?;
+        let bound = wait_port_open(&cfg.bind_host, port, 5).await;
+        let mut st = shared.write().await;
+        if bound {
+            st.wireproxies.insert(
+                tunnel.id.clone(),
+                ManagedWireProxy {
+                    port,
+                    conf_path,
+                    raw_config: tunnel.raw_config,
+                    child,
+                    backoff_idx: 0,
+                    next_retry_at: None,
+                },
+            );
+            if let Some(t) = st.tunnels.iter_mut().find(|t| t.id == tunnel_id) {
+                t.status = "LIVE".to_string();
+                t.last_error.clear();
+            }
+            st.save_store();
+            st.push_log(format!("[ENGINE] Started single WireGuard port :{port}"));
+            return Ok(port);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = fs::remove_file(&conf_path);
+        if let Some(t) = st.tunnels.iter_mut().find(|t| t.id == tunnel_id) {
+            t.status = "DEGRADED".to_string();
+            t.last_error = "Local port did not bind".to_string();
+        }
+        st.save_store();
+        return Err("Local port did not bind".to_string());
+    }
+
+    let Some(xb) = find_binary(&base_dir, "xray") else {
+        let mut st = shared.write().await;
+        if let Some(t) = st.tunnels.iter_mut().find(|t| t.id == tunnel_id) {
+            t.status = "DEGRADED".to_string();
+            t.last_error = "xray binary missing".to_string();
+        }
+        st.save_store();
+        return Err("xray binary not found in bin/".to_string());
+    };
+
+    let shard_id = format!("one_{port}_{}", now_unix());
+    let conf_path = work_dir.join(format!("xray_shard_{shard_id}.json"));
+    let entries = vec![(port, tunnel.raw_config)];
+    let (valid_chunk, rejected) = build_verified_xray_shard(
+        &xb,
+        &conf_path,
+        &entries,
+        &cfg.bind_host,
+        &cfg.proxy_user,
+        &cfg.proxy_pass,
+    );
+    if valid_chunk.is_empty() {
+        let reason = rejected
+            .first()
+            .map(|(_, r)| r.clone())
+            .unwrap_or_else(|| "Xray config rejected".to_string());
+        let mut st = shared.write().await;
+        if let Some(t) = st.tunnels.iter_mut().find(|t| t.id == tunnel_id) {
+            t.status = "DEGRADED".to_string();
+            t.last_error = reason.clone();
+        }
+        st.save_store();
+        return Err(reason);
+    }
+
+    let mut child = spawn_xray_process(&xb, &conf_path).map_err(|e| format!("Xray spawn failed: {e}"))?;
+    let bound = wait_port_open(&cfg.bind_host, port, 5).await;
+    let mut st = shared.write().await;
+    if bound {
+        st.xray_shards.push(ManagedXrayShard {
+            shard_id,
+            conf_path,
+            entries: valid_chunk,
+            child,
+            backoff_idx: 0,
+            next_retry_at: None,
+        });
+        if let Some(t) = st.tunnels.iter_mut().find(|t| t.id == tunnel_id) {
+            t.status = "LIVE".to_string();
+            t.last_error.clear();
+        }
+        st.save_store();
+        st.push_log(format!("[ENGINE] Started single tunnel port :{port}"));
+        return Ok(port);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_file(&conf_path);
+    if let Some(t) = st.tunnels.iter_mut().find(|t| t.id == tunnel_id) {
+        t.status = "DEGRADED".to_string();
+        t.last_error = "Local port did not bind".to_string();
+    }
+    st.save_store();
+    Err("Local port did not bind".to_string())
 }
 
 pub async fn stop_all_tunnels(shared: &SharedEngine) {
