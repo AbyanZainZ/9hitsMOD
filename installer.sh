@@ -50,7 +50,7 @@ done
 
 log() { echo -e "\n==> $*"; }
 die() { echo "[ERROR] $*" >&2; exit 1; }
-gen_hex() { LC_ALL=C tr -dc 'a-f0-9' < /dev/urandom | head -c "$1"; }
+gen_hex() { head -c 64 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-"$1"; }
 
 [ "$(id -u)" -eq 0 ] || die "Jalankan sebagai root: sudo bash installer.sh"
 [ -d /run/systemd/system ] || die "systemd dibutuhkan"
