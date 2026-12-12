@@ -213,6 +213,9 @@ install -m 644 "$APP_DIR/scripts/9hitsmod.service" /etc/systemd/system/9hitsmod.
 systemctl daemon-reload
 systemctl enable 9hitsmod.service >/dev/null
 systemctl restart 9hitsmod.service
+if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+  ufw allow "$DASH_PORT/tcp" >/dev/null 2>&1 || true
+fi
 
 PATCHED_9HITS=0
 if systemctl cat 9hits.service >/dev/null 2>&1; then
