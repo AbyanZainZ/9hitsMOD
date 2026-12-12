@@ -14,6 +14,7 @@ API_KEY=""
 API_PORT="37288"
 INSTALL_9HITS=0
 SWAP_GB=40
+SWAP_SET=0
 SWAP_FILE="/swapfile-9hitsmod"
 
 usage() {
@@ -41,7 +42,7 @@ for arg in "$@"; do
     --dash-port=*)  DASH_PORT="${arg#*=}" ;;
     --dash-user=*)  DASH_USER="${arg#*=}" ;;
     --dash-pass=*)  DASH_PASS="${arg#*=}" ;;
-    --swap=*)       SWAP_GB="${arg#*=}"; SWAP_GB="${SWAP_GB%[gG]}" ;;
+    --swap=*)       SWAP_GB="${arg#*=}"; SWAP_GB="${SWAP_GB%[gG]}"; SWAP_SET=1 ;;
     -h|--help)      usage; exit 0 ;;
     *) echo "[ERROR] Unknown option: $arg" >&2; usage; exit 1 ;;
   esac
@@ -56,6 +57,30 @@ gen_hex() { LC_ALL=C tr -dc 'a-f0-9' < /dev/urandom | head -c "$1"; }
 [[ "$DASH_PORT" =~ ^[0-9]+$ ]] && [ "$DASH_PORT" -ge 1 ] && [ "$DASH_PORT" -le 65535 ] || die "--dash-port tidak valid"
 [[ "$API_PORT" =~ ^[0-9]+$ ]] && [ "$API_PORT" -ge 1024 ] && [ "$API_PORT" -le 65535 ] || die "--api-port tidak valid"
 if [ -n "$API_KEY" ] && ! [[ "$API_KEY" =~ ^[0-9a-fA-F]{32}$ ]]; then die "--api-key harus 32 karakter hex"; fi
+
+if [ "$SWAP_SET" -eq 0 ] && [ -t 1 ] && ( : < /dev/tty ) 2>/dev/null; then
+  FREE_GB=$(( $(df -Pk / | awk 'NR==2{print $4}') / 1024 / 1024 ))
+  echo ""
+  echo "==> Konfigurasi Swap (Disk kosong: ${FREE_GB} GB)"
+  echo "    [1] 10 GB"
+  echo "    [2] 20 GB"
+  echo "    [3] 40 GB (default)"
+  echo "    [4] Custom (masukkan angka GB)"
+  echo "    [0] Skip (tanpa tambah swap)"
+  read -r -p "    Pilih [Enter=40 GB]: " SWAP_CHOICE < /dev/tty || SWAP_CHOICE=""
+  SWAP_CHOICE="${SWAP_CHOICE%[gG]}"
+  case "$SWAP_CHOICE" in
+    ""|3) SWAP_GB=40 ;;
+    1)    SWAP_GB=10 ;;
+    2)    SWAP_GB=20 ;;
+    0)    SWAP_GB=0 ;;
+    4)
+      read -r -p "    Masukkan ukuran swap (GB): " SWAP_GB < /dev/tty || SWAP_GB=40
+      SWAP_GB="${SWAP_GB%[gG]}"
+      ;;
+    *)    SWAP_GB="$SWAP_CHOICE" ;;
+  esac
+fi
 [[ "$SWAP_GB" =~ ^[0-9]+$ ]] || die "--swap harus angka GB (contoh --swap=40)"
 
 case "$(uname -m)" in
