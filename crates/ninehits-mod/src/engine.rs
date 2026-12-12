@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
 
@@ -99,22 +99,166 @@ pub fn find_binary(base_dir: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
-pub fn avail_ram_mb() -> Option<f64> {
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct SystemMetrics {
+    pub cpu_percent: Option<f64>,
+    pub ram_used_gb: Option<f64>,
+    pub ram_total_gb: Option<f64>,
+    pub ram_percent: Option<f64>,
+    pub ram_avail_mb: Option<f64>,
+    pub swap_used_gb: Option<f64>,
+    pub swap_total_gb: Option<f64>,
+    pub net_rx_mbps: Option<f64>,
+    pub net_tx_mbps: Option<f64>,
+    pub net_total_gb: Option<f64>,
+}
+
+struct MetricsCache {
+    last_ts: Option<Instant>,
+    #[cfg(target_os = "linux")]
+    prev_cpu: Option<(u64, u64)>,
+    #[cfg(target_os = "linux")]
+    prev_net: Option<(u64, u64, Instant)>,
+    cached: SystemMetrics,
+}
+
+fn metrics_cache() -> &'static Mutex<MetricsCache> {
+    static CACHE: OnceLock<Mutex<MetricsCache>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        Mutex::new(MetricsCache {
+            last_ts: None,
+            #[cfg(target_os = "linux")]
+            prev_cpu: None,
+            #[cfg(target_os = "linux")]
+            prev_net: None,
+            cached: SystemMetrics::default(),
+        })
+    })
+}
+
+fn round1(v: f64) -> f64 {
+    (v * 10.0).round() / 10.0
+}
+
+fn round2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+#[cfg(target_os = "linux")]
+fn read_linux_cpu_ticks() -> Option<(u64, u64)> {
+    let text = fs::read_to_string("/proc/stat").ok()?;
+    let line = text.lines().next()?;
+    let mut parts = line.split_whitespace();
+    if parts.next()? != "cpu" {
+        return None;
+    }
+    let vals: Vec<u64> = parts.filter_map(|s| s.parse::<u64>().ok()).collect();
+    if vals.len() < 4 {
+        return None;
+    }
+    let idle = vals[3] + vals.get(4).copied().unwrap_or(0);
+    let total: u64 = vals.iter().sum();
+    Some((idle, total))
+}
+
+#[cfg(target_os = "linux")]
+fn read_linux_net_bytes() -> Option<(u64, u64)> {
+    let text = fs::read_to_string("/proc/net/dev").ok()?;
+    let mut rx_sum = 0u64;
+    let mut tx_sum = 0u64;
+    for line in text.lines().skip(2) {
+        let Some((iface, rest)) = line.split_once(':') else {
+            continue;
+        };
+        let name = iface.trim();
+        if name == "lo" || name.is_empty() {
+            continue;
+        }
+        let cols: Vec<u64> = rest
+            .split_whitespace()
+            .filter_map(|s| s.parse::<u64>().ok())
+            .collect();
+        if cols.len() >= 9 {
+            rx_sum = rx_sum.saturating_add(cols[0]);
+            tx_sum = tx_sum.saturating_add(cols[8]);
+        }
+    }
+    Some((rx_sum, tx_sum))
+}
+
+pub fn sample_system_metrics() -> SystemMetrics {
+    let Ok(mut state) = metrics_cache().lock() else {
+        return SystemMetrics::default();
+    };
+    let now = Instant::now();
+    if let Some(last) = state.last_ts {
+        if now.duration_since(last) < Duration::from_millis(1500) {
+            return state.cached.clone();
+        }
+    }
+
+    let mut m = SystemMetrics::default();
+
     #[cfg(target_os = "linux")]
     {
-        if let Ok(content) = fs::read_to_string("/proc/meminfo") {
-            for line in content.lines() {
-                if line.starts_with("MemAvailable:") {
-                    if let Some(kb_str) = line.split_whitespace().nth(1) {
-                        if let Ok(kb) = kb_str.parse::<f64>() {
-                            return Some(kb / 1024.0);
-                        }
-                    }
+        if let Ok(meminfo) = fs::read_to_string("/proc/meminfo") {
+            let mut mem_total = 0.0f64;
+            let mut mem_avail = 0.0f64;
+            let mut swap_total = 0.0f64;
+            let mut swap_free = 0.0f64;
+            for line in meminfo.lines() {
+                let mut sp = line.split_whitespace();
+                let key = sp.next().unwrap_or("");
+                let kb = sp.next().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+                match key {
+                    "MemTotal:" => mem_total = kb,
+                    "MemAvailable:" => mem_avail = kb,
+                    "SwapTotal:" => swap_total = kb,
+                    "SwapFree:" => swap_free = kb,
+                    _ => {}
                 }
             }
+            if mem_total > 0.0 {
+                let used = (mem_total - mem_avail).max(0.0);
+                m.ram_total_gb = Some(round2(mem_total / (1024.0 * 1024.0)));
+                m.ram_used_gb = Some(round2(used / (1024.0 * 1024.0)));
+                m.ram_percent = Some(round1((used / mem_total) * 100.0));
+                m.ram_avail_mb = Some(round1(mem_avail / 1024.0));
+            }
+            if swap_total > 0.0 {
+                let s_used = (swap_total - swap_free).max(0.0);
+                m.swap_total_gb = Some(round1(swap_total / (1024.0 * 1024.0)));
+                m.swap_used_gb = Some(round2(s_used / (1024.0 * 1024.0)));
+            }
         }
-        None
+
+        if let Some((idle, total)) = read_linux_cpu_ticks() {
+            if let Some((p_idle, p_total)) = state.prev_cpu {
+                let d_total = total.saturating_sub(p_total);
+                let d_idle = idle.saturating_sub(p_idle);
+                if d_total > 0 {
+                    let pct = (1.0 - (d_idle as f64 / d_total as f64)) * 100.0;
+                    m.cpu_percent = Some(round1(pct.clamp(0.0, 100.0)));
+                }
+            }
+            state.prev_cpu = Some((idle, total));
+        }
+
+        if let Some((rx, tx)) = read_linux_net_bytes() {
+            m.net_total_gb = Some(round2((rx.saturating_add(tx) as f64) / (1024.0 * 1024.0 * 1024.0)));
+            if let Some((p_rx, p_tx, p_ts)) = state.prev_net {
+                let dt = now.duration_since(p_ts).as_secs_f64();
+                if dt > 0.2 {
+                    let rx_mbps = (rx.saturating_sub(p_rx) as f64 * 8.0) / (dt * 1_000_000.0);
+                    let tx_mbps = (tx.saturating_sub(p_tx) as f64 * 8.0) / (dt * 1_000_000.0);
+                    m.net_rx_mbps = Some(round2(rx_mbps));
+                    m.net_tx_mbps = Some(round2(tx_mbps));
+                }
+            }
+            state.prev_net = Some((rx, tx, now));
+        }
     }
+
     #[cfg(windows)]
     {
         #[repr(C)]
@@ -144,15 +288,24 @@ pub fn avail_ram_mb() -> Option<f64> {
             ull_avail_extended_virtual: 0,
         };
         let ok = unsafe { GlobalMemoryStatusEx(&mut st) };
-        if ok != 0 {
-            return Some(st.ull_avail_phys as f64 / (1024.0 * 1024.0));
+        if ok != 0 && st.ull_total_phys > 0 {
+            let total_gb = st.ull_total_phys as f64 / (1024.0 * 1024.0 * 1024.0);
+            let used_bytes = st.ull_total_phys.saturating_sub(st.ull_avail_phys);
+            let used_gb = used_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+            m.ram_total_gb = Some(round2(total_gb));
+            m.ram_used_gb = Some(round2(used_gb));
+            m.ram_percent = Some(round1((used_gb / total_gb) * 100.0));
+            m.ram_avail_mb = Some(round1(st.ull_avail_phys as f64 / (1024.0 * 1024.0)));
         }
-        None
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
-    {
-        None
-    }
+
+    state.last_ts = Some(now);
+    state.cached = m.clone();
+    m
+}
+
+pub fn avail_ram_mb() -> Option<f64> {
+    sample_system_metrics().ram_avail_mb
 }
 
 pub async fn wait_port_open(host: &str, port: u16, timeout_secs: u64) -> bool {

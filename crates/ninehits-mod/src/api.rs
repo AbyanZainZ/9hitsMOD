@@ -3,7 +3,7 @@ use crate::checker::{
 };
 use crate::config::AppConfig;
 use crate::engine::{
-    avail_ram_mb, is_residential_type, start_all_tunnels, stop_all_tunnels, SharedEngine,
+    is_residential_type, sample_system_metrics, start_all_tunnels, stop_all_tunnels, SharedEngine,
 };
 use crate::ninehits::{
     fetch_ninehits_status, format_proxy_lines, select_tunnels_for_9hits, session_bulk_action,
@@ -163,6 +163,8 @@ async fn get_state(State(state): State<AppState>) -> Json<Value> {
         .map(|t| t.exit_ip.as_str())
         .collect();
 
+    let sys = sample_system_metrics();
+
     Json(json!({
         "ok": true,
         "desired_running": st.desired_running,
@@ -172,9 +174,10 @@ async fn get_state(State(state): State<AppState>) -> Json<Value> {
             "live": live,
             "residential": residential,
             "unique_exit_ips": unique_ips.len(),
-            "ram_avail_mb": avail_ram_mb(),
+            "ram_avail_mb": sys.ram_avail_mb,
             "uptime_sec": state.started_at.elapsed().as_secs()
         },
+        "sys": sys,
         "tunnels": st.tunnels,
         "logs": st.logs
     }))
