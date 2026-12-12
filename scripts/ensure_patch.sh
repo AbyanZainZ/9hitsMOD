@@ -43,14 +43,20 @@ if [ -x "$SHIM_BIN" ]; then
   if [ -f "$MAY_PATH" ] && cmp -s "$SHIM_BIN" "$MAY_PATH"; then
     exit 0
   fi
-  # Back up real upstream may -> may.orig only if MAY_PATH is not already our shim
-  if [ -f "$MAY_PATH" ] && ! strings "$MAY_PATH" 2>/dev/null | grep -q "NINEHITS_ADBLOCK_DIR"; then
+  # A file carrying the shim marker is an older shim build; anything else is the real upstream may
+  if [ -f "$MAY_PATH" ] && ! grep -aq "NINEHITS_ADBLOCK_DIR" "$MAY_PATH"; then
     mv -f "$MAY_PATH" "$MAY_ORIG"
     chmod +x "$MAY_ORIG"
     echo "[OK] Backed up upstream may -> may.orig"
   fi
-  cp -f "$SHIM_BIN" "$MAY_PATH"
-  chmod +x "$MAY_PATH"
+  if [ ! -f "$MAY_ORIG" ]; then
+    echo "[ERROR] may.orig not found in $NINEHITS_DIR" >&2
+    exit 1
+  fi
+  # Copy then rename so a running may never hits "Text file busy"
+  cp -f "$SHIM_BIN" "$MAY_PATH.new"
+  chmod +x "$MAY_PATH.new"
+  mv -f "$MAY_PATH.new" "$MAY_PATH"
   echo "[OK] Installed native may-shim -> $MAY_PATH"
 else
   # Fallback bash wrapper if may-shim binary is not present

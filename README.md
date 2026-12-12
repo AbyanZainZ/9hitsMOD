@@ -19,17 +19,17 @@
 
 ## Instalasi Cepat
 
-### Linux (Ubuntu / Debian)
+### Linux (Ubuntu / Debian) — `installer.sh`
+Satu perintah (build, install ke `/opt/9hitsmod`, auto-start via systemd, watchdog cron):
 ```bash
-git clone https://github.com/AbyanZainZ/9hitsMOD.git /opt/9hitsmod
-cd /opt/9hitsmod
-chmod +x scripts/*.sh
-sudo bash scripts/install_ubuntu.sh --access-key=<9HITS_ACCESS_KEY>
+curl -fsSL https://raw.githubusercontent.com/AbyanZainZ/9hitsMOD/main/installer.sh | sudo bash -s -- --access-key=<9HITS_ACCESS_KEY>
 ```
-Jika 9Hits Viewer sudah terinstal sebelumnya di `/opt/9hits`, cukup jalankan:
+Atau dari hasil clone:
 ```bash
-sudo bash scripts/install_ubuntu.sh
+git clone https://github.com/AbyanZainZ/9hitsMOD.git && cd 9hitsMOD
+sudo bash installer.sh --access-key=<9HITS_ACCESS_KEY>
 ```
+Tanpa `--access-key` / `--with-9hits`, hanya 9hitsMOD yang dipasang (9Hits yang sudah ada di `/opt/9hits` tetap otomatis di-patch adblock). Password dashboard dibuat acak dan dicetak di akhir instalasi. Opsi lain: `sudo bash installer.sh --help`.
 - Dashboard TunnelBridge: `http://127.0.0.1:8899`
 - Health endpoint: `GET http://127.0.0.1:8899/api/healthz`
 - Export list 9Hits: `http://127.0.0.1:8899/api/export/proxies.txt?status=live&format=9hits`

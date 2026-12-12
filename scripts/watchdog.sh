@@ -3,7 +3,8 @@ set -u
 
 APP_DIR="/opt/9hitsmod"
 FAIL_FILE="$APP_DIR/.watchdog_fails"
-HEALTH_URL="http://127.0.0.1:8899/api/healthz"
+PORT=$(jq -r '.dashboard_port // 8899' "$APP_DIR/config.json" 2>/dev/null || echo 8899)
+HEALTH_URL="http://127.0.0.1:${PORT}/api/healthz"
 
 if curl -fsS --max-time 20 "$HEALTH_URL" >/dev/null 2>&1; then
   rm -f "$FAIL_FILE"
