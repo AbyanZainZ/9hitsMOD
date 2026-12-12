@@ -456,6 +456,29 @@ pub async fn session_bulk_action(cfg: &AppConfig, action: &str) -> Result<Value,
     }
 }
 
+pub async fn session_ids_action(
+    cfg: &AppConfig,
+    action: &str,
+    ids: &[String],
+) -> Result<Value, String> {
+    let base_url = cfg.ninehits_api_url.trim();
+    let api_key = cfg.ninehits_api_key.trim();
+    if api_key.is_empty() {
+        return Err("9Hits API Key belum diisi.".to_string());
+    }
+    if ids.is_empty() {
+        return Err("Tidak ada session id yang dipilih.".to_string());
+    }
+    let path = match action {
+        "start" => "/v1/sessions/start",
+        "stop" => "/v1/sessions/stop",
+        "delete" => "/v1/sessions/delete",
+        _ => return Err(format!("Unknown session action: {action}")),
+    };
+    let client = build_http_client();
+    nh_post(&client, base_url, api_key, path, &json!({ "ids": ids })).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

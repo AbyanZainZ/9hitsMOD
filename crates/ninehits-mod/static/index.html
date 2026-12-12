@@ -536,6 +536,7 @@
       <button type="button" class="btn btn-primary" onclick="runButtonAction(this, 'Syncing...', sync9Hits)">Sync 1:1 LIVE Tunnels to 9Hits</button>
       <button type="button" class="btn btn-ok" onclick="runButtonAction(this, 'Starting...', () => nhAction('start_all', 'Started all 9Hits sessions'))">Start All Sessions</button>
       <button type="button" class="btn btn-danger" onclick="runButtonAction(this, 'Stopping...', () => nhAction('stop_all', 'Stopped all 9Hits sessions'))">Stop All Sessions</button>
+      <button type="button" class="btn btn-danger" onclick="runButtonAction(this, 'Cleaning...', cleanNhBadSessions)">Clean Duplicate &amp; Auth Error</button>
       <button type="button" class="btn" onclick="runButtonAction(this, 'Copying...', () => copyExport('9hits'))">Copy Import (socks5;IP:PORT)</button>
       <button type="button" class="btn" onclick="runButtonAction(this, 'Copying...', () => copyExport('9hits_cli'))">Copy Linux CLI List</button>
       <div class="toolbar-end">
@@ -573,11 +574,12 @@
             <th style="width:86px"><div class="th-inner"><button type="button" class="th-sort" data-sort="quality" onclick="toggleNhSort('quality')"><span>Quality</span><span class="sort-ind" id="nsort-quality"></span></button></div></th>
             <th style="width:76px" aria-sort="descending"><div class="th-inner"><button type="button" class="th-sort" data-sort="hits" data-active="true" onclick="toggleNhSort('hits')"><span>Hits</span><span class="sort-ind" id="nsort-hits">&#9660;</span></button></div></th>
             <th style="width:96px"><div class="th-inner"><button type="button" class="th-sort" data-sort="points" onclick="toggleNhSort('points')"><span>Points</span><span class="sort-ind" id="nsort-points"></span></button></div></th>
-            <th style="width:270px"><div class="th-inner"><button type="button" class="th-sort" data-sort="status" onclick="toggleNhSort('status')"><span>Status</span><span class="sort-ind" id="nsort-status"></span></button></div></th>
+            <th style="width:260px"><div class="th-inner"><button type="button" class="th-sort" data-sort="status" onclick="toggleNhSort('status')"><span>Status</span><span class="sort-ind" id="nsort-status"></span></button></div></th>
+            <th style="width:122px"><div class="th-inner"><span class="th-static">Action</span></div></th>
           </tr>
         </thead>
         <tbody id="tbl-nh">
-          <tr><td colspan="9"><div class="empty-state"><strong>Waiting for 9Hits status</strong>Open this tab with 9Hits Local API enabled on port 37288.</div></td></tr>
+          <tr><td colspan="10"><div class="empty-state"><strong>Waiting for 9Hits status</strong>Open this tab with 9Hits Local API enabled on port 37288.</div></td></tr>
         </tbody>
       </table>
     </div>
@@ -1094,7 +1096,7 @@ function render9HitsSessions() {
   const tbody = document.getElementById('tbl-nh');
   const sessions = STATE.nhSessions || [];
   if (!sessions.length) {
-    tbody.innerHTML = `<tr><td colspan="9"><div class="empty-state"><strong>No 9Hits sessions yet</strong>Click "Sync 1:1 LIVE Tunnels to 9Hits" above to push your active tunnels.</div></td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="10"><div class="empty-state"><strong>No 9Hits sessions yet</strong>Click "Sync 1:1 LIVE Tunnels to 9Hits" above to push your active tunnels.</div></td></tr>`;
     return;
   }
 
@@ -1117,7 +1119,7 @@ function render9HitsSessions() {
   });
 
   if (!list.length) {
-    tbody.innerHTML = `<tr><td colspan="9"><div class="empty-state"><strong>No sessions match your search</strong>Clear the search box to see all ${sessions.length} sessions.</div></td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="10"><div class="empty-state"><strong>No sessions match your search</strong>Clear the search box to see all ${sessions.length} sessions.</div></td></tr>`;
     return;
   }
 
@@ -1125,10 +1127,14 @@ function render9HitsSessions() {
     const qRate = s.quality && s.quality.earnRate !== undefined ? `x${s.quality.earnRate}` : '?';
     const clientStr = s.client?.ip ? `${s.client.ip} - ${s.client.country || ''}` : '...';
     const proxyStr = `${s.proxy?.type || ''};${s.proxy?.server || ''}`;
+    const sid = escapeHtml(s.id);
+    const toggleBtn = s.running
+      ? `<button type="button" class="btn btn-sm" aria-label="Stop session ${sid}" onclick="runButtonAction(this, '...', () => nhOneAction('stop', '${sid}'))">Stop</button>`
+      : `<button type="button" class="btn btn-sm btn-ok" aria-label="Start session ${sid}" onclick="runButtonAction(this, '...', () => nhOneAction('start', '${sid}'))">Start</button>`;
     return `
       <tr>
         <td class="mono num" style="color:var(--muted)">${idx + 1}</td>
-        <td class="mono">${escapeHtml(s.id)}</td>
+        <td class="mono">${sid}</td>
         <td>${escapeHtml(s.note || '-')}</td>
         <td class="mono" title="${escapeHtml(proxyStr)}">${escapeHtml(proxyStr)}</td>
         <td class="mono" title="${escapeHtml(clientStr)}">${escapeHtml(clientStr)}</td>
@@ -1136,9 +1142,45 @@ function render9HitsSessions() {
         <td class="mono num-hits">${s.hits || 0}</td>
         <td class="mono num-points">${fmtPoints(s.points || 0)}</td>
         <td title="${escapeHtml(s.status || '')}"><span class="badge ${nhSessionBadge(s.status)}">${escapeHtml(s.status || '-')}</span></td>
+        <td><div style="display:flex;gap:4px;">${toggleBtn}<button type="button" class="btn btn-sm btn-danger" aria-label="Delete session ${sid}" onclick="runButtonAction(this, '...', () => nhOneAction('delete', '${sid}'))">Del</button></div></td>
       </tr>
     `;
   }).join('');
+}
+
+async function nhOneAction(action, id) {
+  await fetchJson('/api/9hits/sessions/ids', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, ids: [id] })
+  });
+  await load9HitsStatus(false);
+  showToast(`Session ${id}: ${action} done.`, 'ok');
+}
+
+async function cleanNhBadSessions() {
+  const badRe = /duplicate user|tlserror|proxyerror|ssl certificate|connection refused|tls connect error/i;
+  const bad = (STATE.nhSessions || []).filter(s => badRe.test(String(s.status || '')));
+  if (!bad.length) {
+    showToast('No duplicate or auth-error sessions found.', 'ok');
+    return;
+  }
+  const ids = bad.map(s => s.id).filter(Boolean);
+  const removePorts = bad
+    .map(s => {
+      const srv = String(s.proxy?.server || '');
+      const m = srv.match(/^(?:127\.0\.0\.1|localhost):(\d+)$/);
+      return m ? Number(m[1]) : 0;
+    })
+    .filter(p => p > 0);
+  await fetchJson('/api/9hits/sessions/ids', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'delete', ids, remove_ports: removePorts })
+  });
+  await refreshState();
+  await load9HitsStatus(false);
+  showToast(`Removed ${ids.length} bad 9Hits session(s) and ${removePorts.length} tunnel(s).`, 'ok');
 }
 
 async function load9HitsStatus(manual) {
@@ -1151,7 +1193,7 @@ async function load9HitsStatus(manual) {
     if (!j.connected) {
       STATE.nhSessions = [];
       box.innerHTML = `<div style="display:flex;align-items:center;gap:8px;"><span class="status-dot warn" aria-hidden="true"></span><span><strong>Disconnected:</strong> ${escapeHtml(j.error)} (${escapeHtml(j.api_url)})</span></div>`;
-      tbody.innerHTML = `<tr><td colspan="9"><div class="empty-state"><strong>9Hits Viewer API not connected</strong>Enable Local API in 9Hits Viewer Settings and paste the 32-hex key in Settings.</div></td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="10"><div class="empty-state"><strong>9Hits Viewer API not connected</strong>Enable Local API in 9Hits Viewer Settings and paste the 32-hex key in Settings.</div></td></tr>`;
       return;
     }
 

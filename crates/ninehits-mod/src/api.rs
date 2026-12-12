@@ -7,7 +7,7 @@ use crate::engine::{
 };
 use crate::ninehits::{
     fetch_ninehits_status, format_proxy_lines, select_tunnels_for_9hits, session_bulk_action,
-    sync_tunnels_to_ninehits, SyncRequest,
+    session_ids_action, sync_tunnels_to_ninehits, SyncRequest,
 };
 use crate::parser::{parse_text_content, parse_uploaded_files};
 use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Path, Query, Request, State};
@@ -54,6 +54,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/export/proxies.txt", get(export_proxies_txt))
         .route("/api/9hits/status", get(ninehits_status))
         .route("/api/9hits/sync", post(ninehits_sync))
+        .route("/api/9hits/sessions/ids", post(ninehits_session_ids_action))
         .route("/api/9hits/sessions/:action", post(ninehits_session_action))
         .route("/api/settings", get(get_settings).post(update_settings))
         .layer(middleware::from_fn_with_state(app_state, auth_middleware))
@@ -411,6 +412,41 @@ async fn ninehits_session_action(
     let cfg = { state.engine.read().await.config.clone() };
     match session_bulk_action(&cfg, &action).await {
         Ok(res) => (StatusCode::OK, Json(res)),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+struct SessionIdsReq {
+    action: String,
+    ids: Vec<String>,
+    #[serde(default)]
+    remove_ports: Vec<u16>,
+}
+
+async fn ninehits_session_ids_action(
+    State(state): State<AppState>,
+    Json(body): Json<SessionIdsReq>,
+) -> impl IntoResponse {
+    let cfg = { state.engine.read().await.config.clone() };
+    match session_ids_action(&cfg, &body.action, &body.ids).await {
+        Ok(res) => {
+            if !body.remove_ports.is_empty() {
+                let port_set: HashSet<u16> = body.remove_ports.iter().copied().collect();
+                let mut st = state.engine.write().await;
+                let before = st.tunnels.len();
+                st.tunnels.retain(|t| !port_set.contains(&t.assigned_port));
+                let removed = before.saturating_sub(st.tunnels.len());
+                if removed > 0 {
+                    st.save_store();
+                    st.push_log(format!("[9HITS CLEAN] Removed {removed} bad/duplicate local tunnel(s)"));
+                }
+            }
+            (StatusCode::OK, Json(res))
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "ok": false, "error": e })),
