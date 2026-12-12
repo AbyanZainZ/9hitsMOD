@@ -93,8 +93,8 @@ esac
 
 log "Install paket sistem"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -q
-apt-get install -y -q curl wget unzip git jq cron ca-certificates build-essential pkg-config \
+apt-get -o DPkg::Lock::Timeout=60 update -q
+apt-get -o DPkg::Lock::Timeout=60 install -y -q curl wget unzip git jq cron ca-certificates build-essential pkg-config \
   p7zip-full libarchive-tools bzip2
 systemctl enable --now cron >/dev/null 2>&1 || true
 
