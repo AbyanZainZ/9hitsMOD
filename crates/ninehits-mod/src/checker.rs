@@ -22,6 +22,63 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+const DEFAULT_AUTH_V6_PAYLOAD: &[u8] = include_bytes!("../assets/auth-v6.bin");
+
+pub fn load_auth_v6_payload(base_dir: &std::path::Path) -> Vec<u8> {
+    let custom_path = base_dir.join("auth-v6.bin");
+    if let Ok(bytes) = fs::read(&custom_path) {
+        if !bytes.is_empty() {
+            return bytes;
+        }
+    }
+    DEFAULT_AUTH_V6_PAYLOAD.to_vec()
+}
+
+#[derive(Debug, Clone)]
+pub struct RawHttpResponse {
+    pub status: u16,
+    pub content_type: String,
+    pub body: Vec<u8>,
+}
+
+pub fn parse_raw_http_response(raw: &[u8]) -> RawHttpResponse {
+    let boundary = raw.windows(4).position(|w| w == b"\r\n\r\n");
+    let (head_bytes, body_bytes) = match boundary {
+        Some(idx) => (&raw[..idx], &raw[idx + 4..]),
+        None => (raw, &[][..]),
+    };
+    let head = String::from_utf8_lossy(head_bytes);
+    let mut lines = head.lines();
+    let status = lines
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|c| c.parse::<u16>().ok())
+        .unwrap_or(0);
+    let mut content_type = String::new();
+    for line in lines {
+        if let Some((name, val)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("content-type") {
+                content_type = val.trim().to_string();
+                break;
+            }
+        }
+    }
+    RawHttpResponse {
+        status,
+        content_type,
+        body: body_bytes.to_vec(),
+    }
+}
+
+pub fn is_ninehits_auth_ok(resp: &RawHttpResponse) -> bool {
+    resp.status == 200
+        && !resp.body.is_empty()
+        && resp
+            .content_type
+            .to_ascii_lowercase()
+            .contains("application/octet-stream")
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct BulkCheckItem {
     pub id: String,
@@ -31,6 +88,8 @@ pub struct BulkCheckItem {
     pub raw_config: String,
     pub source_file: String,
     pub live: bool,
+    #[serde(default)]
+    pub ninehits_stage: String,
     pub exit_ip: String,
     pub country: String,
     pub country_code: String,
@@ -80,16 +139,20 @@ pub fn extract_ip_from_http_body(body: &str) -> Option<String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn socks5h_http_get(
+pub async fn socks5h_http_request(
+    method: &str,
     socks_host: &str,
     socks_port: u16,
     target_host: &str,
     target_port: u16,
     path: &str,
+    host_header: &str,
+    extra_headers: &[(&str, &str)],
+    body: &[u8],
     proxy_user: &str,
     proxy_pass: &str,
     timeout: Duration,
-) -> Result<(u16, String), String> {
+) -> Result<RawHttpResponse, String> {
     let connect_host = if socks_host.is_empty() || socks_host == "0.0.0.0" || socks_host == "::" {
         "127.0.0.1"
     } else {
@@ -182,13 +245,35 @@ pub async fn socks5h_http_get(
             _ => {}
         }
 
-        let http_req = format!(
-            "GET {path} HTTP/1.1\r\nHost: {target_host}\r\nUser-Agent: curl/8.7.1\r\nAccept: */*\r\nConnection: close\r\n\r\n"
-        );
+        let mut http_req = format!("{method} {path} HTTP/1.1\r\nHost: {host_header}\r\n");
+        let mut has_ua = false;
+        let mut has_accept = false;
+        for (k, v) in extra_headers {
+            if k.eq_ignore_ascii_case("user-agent") {
+                has_ua = true;
+            } else if k.eq_ignore_ascii_case("accept") {
+                has_accept = true;
+            }
+            http_req.push_str(&format!("{k}: {v}\r\n"));
+        }
+        if !has_ua {
+            http_req.push_str("User-Agent: curl/8.7.1\r\n");
+        }
+        if !has_accept {
+            http_req.push_str("Accept: */*\r\n");
+        }
+        if !body.is_empty() {
+            http_req.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        }
+        http_req.push_str("Connection: close\r\n\r\n");
+
         stream
             .write_all(http_req.as_bytes())
             .await
             .map_err(|e| e.to_string())?;
+        if !body.is_empty() {
+            stream.write_all(body).await.map_err(|e| e.to_string())?;
+        }
 
         let mut resp_buf = Vec::with_capacity(2048);
         let mut chunk = [0u8; 1024];
@@ -199,18 +284,39 @@ pub async fn socks5h_http_get(
                 Err(_) => break,
             }
         }
-        let raw = String::from_utf8_lossy(&resp_buf);
-        let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
-        let status = head
-            .lines()
-            .next()
-            .and_then(|l| l.split_whitespace().nth(1))
-            .and_then(|c| c.parse::<u16>().ok())
-            .unwrap_or(0);
-        Ok((status, body.to_string()))
+        Ok(parse_raw_http_response(&resp_buf))
     })
     .await
     .map_err(|_| "Timeout".to_string())?
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn socks5h_http_get(
+    socks_host: &str,
+    socks_port: u16,
+    target_host: &str,
+    target_port: u16,
+    path: &str,
+    proxy_user: &str,
+    proxy_pass: &str,
+    timeout: Duration,
+) -> Result<(u16, String), String> {
+    let resp = socks5h_http_request(
+        "GET",
+        socks_host,
+        socks_port,
+        target_host,
+        target_port,
+        path,
+        target_host,
+        &[],
+        &[],
+        proxy_user,
+        proxy_pass,
+        timeout,
+    )
+    .await?;
+    Ok((resp.status, String::from_utf8_lossy(&resp.body).into_owned()))
 }
 
 pub async fn probe_socks5_exit(
@@ -255,6 +361,78 @@ pub async fn probe_socks5_exit(
         }
     }
     Err(last_err)
+}
+
+pub async fn probe_socks5_for_ninehits(
+    socks_host: &str,
+    socks_port: u16,
+    proxy_user: &str,
+    proxy_pass: &str,
+    timeout: Duration,
+    auth_payload: &[u8],
+) -> Result<(String, u64), String> {
+    let (exit_ip, _) = probe_socks5_exit(socks_host, socks_port, proxy_user, proxy_pass, timeout).await?;
+    let auth_started = Instant::now();
+
+    let sess_resp = socks5h_http_request(
+        "GET",
+        socks_host,
+        socks_port,
+        "serv1.apiv4.9hits.com",
+        80,
+        "/v6/session",
+        "serv1.apiv4.9hits.com",
+        &[(
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36",
+        )],
+        &[],
+        proxy_user,
+        proxy_pass,
+        timeout,
+    )
+    .await
+    .map_err(|e| format!("9Hits session: {e}"))?;
+    if sess_resp.status == 0 || sess_resp.status == 407 {
+        return Err(format!("9Hits session: HTTP {}", sess_resp.status));
+    }
+
+    let auth_resp = socks5h_http_request(
+        "POST",
+        socks_host,
+        socks_port,
+        "api.9hits.com",
+        80,
+        "/v6/agent",
+        "serv1.api.9hits.com",
+        &[
+            ("Content-Type", "application/octet-stream"),
+            ("Referer", "http://app.9hits.com/"),
+            (
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/146.0.0.0 Safari/537.36",
+            ),
+        ],
+        auth_payload,
+        proxy_user,
+        proxy_pass,
+        timeout,
+    )
+    .await
+    .map_err(|e| format!("9Hits auth: {e}"))?;
+
+    if !is_ninehits_auth_ok(&auth_resp) {
+        let ct = auth_resp
+            .content_type
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim();
+        return Err(format!("9Hits auth: HTTP {} {}", auth_resp.status, ct));
+    }
+
+    let ms = auth_started.elapsed().as_millis().max(1) as u64;
+    Ok((exit_ip, ms))
 }
 
 pub async fn fetch_ip_info_batch(ips: &[String]) -> HashMap<String, IpGeoInfo> {
@@ -367,15 +545,21 @@ pub async fn run_bulk_check(
     items: Vec<ParsedTunnel>,
     timeout_secs: u64,
     concurrency: usize,
+    ninehits_check: bool,
 ) {
     checker.cancel_flag.store(false, Ordering::Relaxed);
     let total = items.len();
+    let initial_phase = if ninehits_check {
+        "Checking nodes (9Hits v6 auth)...".to_string()
+    } else {
+        "Checking nodes...".to_string()
+    };
     {
         let mut p = checker.progress.write().await;
         *p = CheckerProgress {
             is_running: true,
             total,
-            phase: "Checking nodes...".to_string(),
+            phase: initial_phase,
             ..Default::default()
         };
     }
@@ -387,6 +571,7 @@ pub async fn run_bulk_check(
         return;
     }
 
+    let auth_payload = Arc::new(load_auth_v6_payload(&base_dir));
     let xray_bin = find_binary(&base_dir, "xray");
     let wp_bin = find_binary(&base_dir, "wireproxy");
     let tmp_dir = base_dir.join("runtime_bridges").join("checker_tmp");
@@ -453,6 +638,7 @@ pub async fn run_bulk_check(
                     let port = base_port + i as u16;
                     let sem_c = sem.clone();
                     let checker_c = checker.clone();
+                    let payload_c = auth_payload.clone();
                     set.spawn(async move {
                         let _permit = sem_c.acquire_owned().await.ok();
                         if checker_c.cancel_flag.load(Ordering::Relaxed) {
@@ -467,7 +653,12 @@ pub async fn run_bulk_check(
                                 ..Default::default()
                             };
                         }
-                        match probe_socks5_exit("127.0.0.1", port, "", "", probe_timeout).await {
+                        let probe_res = if ninehits_check {
+                            probe_socks5_for_ninehits("127.0.0.1", port, "", "", probe_timeout, &payload_c).await
+                        } else {
+                            probe_socks5_exit("127.0.0.1", port, "", "", probe_timeout).await
+                        };
+                        match probe_res {
                             Ok((ip, ms)) => BulkCheckItem {
                                 id: item.id,
                                 protocol: item.protocol,
@@ -476,6 +667,7 @@ pub async fn run_bulk_check(
                                 raw_config: item.raw_config,
                                 source_file: item.source_file,
                                 live: true,
+                                ninehits_stage: if ninehits_check { "9HITS_FULL" } else { "LIVE" }.to_string(),
                                 exit_ip: ip,
                                 latency_ms: ms,
                                 ..Default::default()
@@ -488,6 +680,7 @@ pub async fn run_bulk_check(
                                 raw_config: item.raw_config,
                                 source_file: item.source_file,
                                 live: false,
+                                ninehits_stage: if ninehits_check { "9HITS_FAIL" } else { "DEAD" }.to_string(),
                                 error: e,
                                 ..Default::default()
                             },
@@ -549,6 +742,7 @@ pub async fn run_bulk_check(
                 let wb_c = wb.clone();
                 let tmp_c = tmp_dir.clone();
                 let checker_c = checker.clone();
+                let payload_c = auth_payload.clone();
                 set.spawn(async move {
                     let _permit = sem_c.acquire_owned().await.ok();
                     if checker_c.cancel_flag.load(Ordering::Relaxed) {
@@ -598,7 +792,11 @@ pub async fn run_bulk_check(
                         }
                     };
                     let _ = wait_port_open("127.0.0.1", port, 4).await;
-                    let res = probe_socks5_exit("127.0.0.1", port, "", "", probe_timeout).await;
+                    let res = if ninehits_check {
+                        probe_socks5_for_ninehits("127.0.0.1", port, "", "", probe_timeout, &payload_c).await
+                    } else {
+                        probe_socks5_exit("127.0.0.1", port, "", "", probe_timeout).await
+                    };
                     let _ = child.kill();
                     let _ = child.wait();
                     let _ = fs::remove_file(&conf_path);
@@ -611,6 +809,7 @@ pub async fn run_bulk_check(
                             raw_config: item.raw_config,
                             source_file: item.source_file,
                             live: true,
+                            ninehits_stage: if ninehits_check { "9HITS_FULL" } else { "LIVE" }.to_string(),
                             exit_ip: ip,
                             latency_ms: ms,
                             ..Default::default()
@@ -623,6 +822,7 @@ pub async fn run_bulk_check(
                             raw_config: item.raw_config,
                             source_file: item.source_file,
                             live: false,
+                            ninehits_stage: if ninehits_check { "9HITS_FAIL" } else { "DEAD" }.to_string(),
                             error: e,
                             ..Default::default()
                         },
@@ -684,7 +884,7 @@ pub async fn run_bulk_check(
 }
 
 pub async fn check_all_active_tunnels(shared: &SharedEngine) -> usize {
-    let (targets, bind_host, proxy_user, proxy_pass, timeout_secs) = {
+    let (targets, bind_host, proxy_user, proxy_pass, timeout_secs, base_dir) = {
         let st = shared.read().await;
         let list: Vec<(String, u16)> = st
             .tunnels
@@ -698,12 +898,14 @@ pub async fn check_all_active_tunnels(shared: &SharedEngine) -> usize {
             st.config.proxy_user.clone(),
             st.config.proxy_pass.clone(),
             st.config.check_timeout_sec,
+            st.base_dir.clone(),
         )
     };
     if targets.is_empty() {
         return 0;
     }
 
+    let auth_payload = Arc::new(load_auth_v6_payload(&base_dir));
     let sem = Arc::new(Semaphore::new(200));
     let timeout = Duration::from_secs(timeout_secs.clamp(2, 20));
     let mut handles = Vec::with_capacity(targets.len());
@@ -713,9 +915,10 @@ pub async fn check_all_active_tunnels(shared: &SharedEngine) -> usize {
         let bh = bind_host.clone();
         let pu = proxy_user.clone();
         let pp = proxy_pass.clone();
+        let payload_c = auth_payload.clone();
         handles.push(tokio::spawn(async move {
             let _permit = sem_c.acquire_owned().await.ok();
-            let res = probe_socks5_exit(&bh, port, &pu, &pp, timeout).await;
+            let res = probe_socks5_for_ninehits(&bh, port, &pu, &pp, timeout, &payload_c).await;
             (id, res)
         }));
     }
@@ -847,5 +1050,25 @@ mod tests {
         let out = bulk_items_to_tunnel_records_selected(&items, true, Some(&selected));
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].id, "live_dc");
+    }
+
+    #[test]
+    fn parses_raw_http_response_and_validates_ninehits_auth() {
+        let ok_raw = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 4\r\n\r\n\xde\xad\xbe\xef";
+        let ok_resp = parse_raw_http_response(ok_raw);
+        assert_eq!(ok_resp.status, 200);
+        assert_eq!(ok_resp.content_type, "application/octet-stream");
+        assert_eq!(ok_resp.body, vec![0xde, 0xad, 0xbe, 0xef]);
+        assert!(is_ninehits_auth_ok(&ok_resp));
+
+        let html_raw = b"HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\n\r\n<html>Blocked</html>";
+        let html_resp = parse_raw_http_response(html_raw);
+        assert_eq!(html_resp.status, 200);
+        assert!(!is_ninehits_auth_ok(&html_resp));
+
+        let not_found_raw = b"HTTP/1.1 404 Not Found\r\nContent-Type: text/html; charset=utf-8\r\n\r\nNot Found";
+        let nf_resp = parse_raw_http_response(not_found_raw);
+        assert_eq!(nf_resp.status, 404);
+        assert!(!is_ninehits_auth_ok(&nf_resp));
     }
 }

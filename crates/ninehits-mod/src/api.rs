@@ -369,7 +369,17 @@ async fn delete_tunnel(State(state): State<AppState>, Path(id): Path<String>) ->
     Json(json!({ "ok": ok }))
 }
 
-async fn start_checker(State(state): State<AppState>, req: Request) -> impl IntoResponse {
+#[derive(Deserialize)]
+struct StartCheckerQuery {
+    #[serde(default)]
+    ninehits: Option<u8>,
+}
+
+async fn start_checker(
+    State(state): State<AppState>,
+    Query(q): Query<StartCheckerQuery>,
+    req: Request,
+) -> impl IntoResponse {
     {
         let p = state.checker.progress.read().await;
         if p.is_running {
@@ -384,6 +394,7 @@ async fn start_checker(State(state): State<AppState>, req: Request) -> impl Into
         Err((code, msg)) => return (code, Json(json!({ "ok": false, "error": msg }))),
     };
     let count = parsed.len();
+    let ninehits_check = q.ninehits.map(|v| v != 0).unwrap_or(true);
     let (base_dir, timeout, conc) = {
         let st = state.engine.read().await;
         (
@@ -394,7 +405,7 @@ async fn start_checker(State(state): State<AppState>, req: Request) -> impl Into
     };
     let checker_c = state.checker.clone();
     tokio::spawn(async move {
-        run_bulk_check(checker_c, base_dir, parsed, timeout, conc).await;
+        run_bulk_check(checker_c, base_dir, parsed, timeout, conc, ninehits_check).await;
     });
     (StatusCode::OK, Json(json!({ "ok": true, "queued": count })))
 }

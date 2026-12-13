@@ -570,6 +570,7 @@
       <button type="button" class="btn" onclick="runButtonAction(this, 'Adding...', () => hotAdd(true))">Hot-Add Residential</button>
       <button type="button" id="btn-hot-add-sel" class="btn btn-ok" onclick="runButtonAction(this, 'Adding...', hotAddSelected)">Hot-Add Selected</button>
       <button type="button" class="btn btn-danger" onclick="runButtonAction(this, 'Removing...', removeDeadChecker)">Remove Dead</button>
+      <label class="inline-check"><input type="checkbox" id="chk-9hits-mode" checked /> 9Hits v6 Auth Check (v6/agent + v6/session)</label>
     </div>
     <div id="chk-file-meta" class="subtitle" style="margin-bottom:8px;">No file selected.</div>
     <div class="field-group">
@@ -1217,7 +1218,8 @@ async function startChecker() {
   if (txt.trim()) fd.append('text', txt);
   if (!files.length && !txt.trim()) throw new Error('Select a file or paste configs first.');
 
-  const j = await uploadWithProgress('/api/checker/start', fd, 'chk-upload-wrap', 'chk-upload-bar', 'chk-upload-pct');
+  const ninehitsMode = document.getElementById('chk-9hits-mode')?.checked ? 1 : 0;
+  const j = await uploadWithProgress(`/api/checker/start?ninehits=${ninehitsMode}`, fd, 'chk-upload-wrap', 'chk-upload-bar', 'chk-upload-pct');
   showToast(`Bulk check started (${j.queued || 0} items queued).`, 'ok');
   pollCheckerOnce();
 }
@@ -1334,12 +1336,14 @@ function renderCheckerResults() {
   tbody.innerHTML = shown.map(x => {
     const xid = escapeHtml(x.id);
     const checked = CHECKER_SELECTED_IDS.has(x.id) ? 'checked' : '';
+    const liveLabel = x.ninehits_stage === '9HITS_FULL' ? '9HITS FULL' : 'LIVE';
+    const badgeTitle = escapeHtml(x.error || '');
     return `
       <tr>
         <td style="text-align:center;"><input type="checkbox" aria-label="Select ${escapeHtml(x.label || x.id)}" ${checked} onchange="toggleCheckerRow('${xid}', this.checked)" /></td>
         <td>${escapeHtml(x.protocol)}</td>
         <td title="${escapeHtml(x.label)}">${escapeHtml(x.label)}</td>
-        <td><span class="badge ${x.live ? 'badge-ok' : 'badge-err'}">${x.live ? 'LIVE' : escapeHtml(x.error || 'DEAD').slice(0, 24)}</span></td>
+        <td title="${badgeTitle}"><span class="badge ${x.live ? 'badge-ok' : 'badge-err'}" title="${badgeTitle}">${x.live ? liveLabel : escapeHtml(x.error || 'DEAD').slice(0, 24)}</span></td>
         <td class="mono">${escapeHtml(x.exit_ip || '-')}</td>
         <td>${escapeHtml(x.ip_type || '-')}</td>
         <td title="${escapeHtml(x.isp || '')}">${escapeHtml(x.country_code || '')} ${escapeHtml(x.isp || '')}</td>
