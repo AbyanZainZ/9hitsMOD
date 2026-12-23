@@ -1,5 +1,7 @@
 use crate::config::{save_config, AppConfig};
-use crate::parser::{build_multiplex_xray_config, build_wireproxy_config, ParsedTunnel};
+use crate::parser::{
+    build_multiplex_xray_config, build_wireproxy_config, flatten_xray_config_outbounds, ParsedTunnel,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -604,6 +606,31 @@ pub fn filter_shard_entries(
         .collect()
 }
 
+static XRAY_FLAT_SETTINGS: OnceLock<bool> = OnceLock::new();
+
+/// Xray-core >= 26.12 removed `settings.vnext` / `settings.servers` in favor of flat `settings`.
+fn xray_uses_flat_settings(xray_bin: &Path) -> bool {
+    *XRAY_FLAT_SETTINGS.get_or_init(|| {
+        let mut cmd = Command::new(xray_bin);
+        cmd.arg("version").stdin(Stdio::null());
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let Ok(out) = cmd.output() else {
+            return false;
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        for tok in text.split_whitespace() {
+            let parts: Vec<&str> = tok.split('.').collect();
+            if parts.len() >= 2 {
+                if let (Ok(maj), Ok(min)) = (parts[0].parse::<u32>(), parts[1].parse::<u32>()) {
+                    return maj > 26 || (maj == 26 && min >= 12);
+                }
+            }
+        }
+        false
+    })
+}
+
 /// Validates a multiplexed Xray config with `xray run -test -c` and quarantines any
 /// individual `tag out-<port>` rejected by Xray so one bad node never poisons a shard.
 pub fn build_verified_xray_shard(
@@ -616,16 +643,20 @@ pub fn build_verified_xray_shard(
 ) -> (ShardEntries, ShardEntries) {
     let mut working = entries.to_vec();
     let mut rejected = Vec::new();
+    let mut force_flat = xray_uses_flat_settings(xray_bin);
 
     for _ in 0..entries.len().max(1) {
         if working.is_empty() {
             break;
         }
-        let Some(json_cfg) =
+        let Some(mut json_cfg) =
             build_multiplex_xray_config(&working, bind_host, proxy_user, proxy_pass)
         else {
             break;
         };
+        if force_flat {
+            flatten_xray_config_outbounds(&mut json_cfg);
+        }
         if fs::write(conf_path, serde_json::to_string(&json_cfg).unwrap_or_default()).is_err() {
             break;
         }
@@ -646,6 +677,10 @@ pub fn build_verified_xray_shard(
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
+        if !force_flat && combined.contains("migrated to flat") {
+            force_flat = true;
+            continue;
+        }
         let mut bad_port: Option<u16> = None;
         if let Some(pos) = combined.find("tag out-") {
             let digits: String = combined[pos + 8..]
@@ -1479,9 +1514,12 @@ pub async fn supervisor_tick(shared: &SharedEngine) {
                     continue;
                 }
             }
-            if let Some(json_cfg) =
+            if let Some(mut json_cfg) =
                 build_multiplex_xray_config(&shard.entries, &bind_host, &proxy_user, &proxy_pass)
             {
+                if xray_uses_flat_settings(xb) {
+                    flatten_xray_config_outbounds(&mut json_cfg);
+                }
                 let _ = fs::write(
                     &shard.conf_path,
                     serde_json::to_string(&json_cfg).unwrap_or_default(),

@@ -772,6 +772,39 @@ pub fn build_wireproxy_config(
     Some(format!("{norm_ini}{socks}"))
 }
 
+/// Flattens legacy `settings.vnext` / `settings.servers` outbound objects to the flat
+/// `settings` layout required by Xray-core >= 26.12.22.
+pub fn flatten_xray_outbound_settings(out: &mut Value) {
+    let Some(settings) = out.get_mut("settings").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let first_entry = settings
+        .remove("vnext")
+        .or_else(|| settings.remove("servers"))
+        .and_then(|v| v.as_array().and_then(|arr| arr.first().cloned()));
+    let Some(Value::Object(mut entry)) = first_entry else {
+        return;
+    };
+    if let Some(Value::Array(users)) = entry.remove("users") {
+        if let Some(Value::Object(user)) = users.into_iter().next() {
+            for (k, v) in user {
+                entry.entry(k).or_insert(v);
+            }
+        }
+    }
+    for (k, v) in entry {
+        settings.insert(k, v);
+    }
+}
+
+pub fn flatten_xray_config_outbounds(cfg: &mut Value) {
+    if let Some(outbounds) = cfg.get_mut("outbounds").and_then(Value::as_array_mut) {
+        for out in outbounds {
+            flatten_xray_outbound_settings(out);
+        }
+    }
+}
+
 pub fn build_multiplex_xray_config(
     entries: &[(u16, String)],
     bind_host: &str,
@@ -1320,5 +1353,29 @@ hysteria2://mysecret@1.2.3.4:443-8443?sni=example.com&obfs=salamander&obfs-passw
         // Localhost unencrypted vless & ss2022 must succeed
         assert!(parse_xray_outbound("vless://75af387f-99c5-47a8-9f1b-1eb9703a5707@127.0.0.1:80?security=none&type=tcp", "p").is_some());
         assert!(parse_xray_outbound("ss://MjAyMi1ibGFrZTMtY2hhY2hhMjAtcG9seTEzMDU6OHlPM0FOV2VmdXVHczFsUktYRUNRQTFGRWh4bFdGVjJwcFFNY0JhWm81WT0@47.254.174.203:443", "p").is_some());
+    }
+
+    #[test]
+    fn flattens_xray26_12_outbound_settings() {
+        let mut cfg = build_multiplex_xray_config(
+            &[
+                (14901, "vless://652c1a22-1b2a-42f0-8b01-16de5ca99da3@178.83.114.34:52014?flow=xtls-rprx-vision&fp=chrome&pbk=JUkCK2CiHZ92Em3r49FEwQ8HXflDOnPXYWnrSmDG22s&security=reality&sid=d4b7e8c1a9f2b3e5&sni=cloudflare.com&type=tcp#v".into()),
+                (14902, "ss://YWVzLTI1Ni1nY206MTIzNDU2@8.216.17.189:5555#s".into()),
+                (14903, "socks5://u:p@1.2.3.4:1080#k".into()),
+            ],
+            "127.0.0.1",
+            "",
+            "",
+        )
+        .unwrap();
+        flatten_xray_config_outbounds(&mut cfg);
+        let outs = cfg["outbounds"].as_array().unwrap();
+        assert_eq!(outs[0]["settings"]["address"], "178.83.114.34");
+        assert_eq!(outs[0]["settings"]["id"], "652c1a22-1b2a-42f0-8b01-16de5ca99da3");
+        assert!(outs[0]["settings"].get("vnext").is_none());
+        assert_eq!(outs[1]["settings"]["method"], "aes-256-gcm");
+        assert!(outs[1]["settings"].get("servers").is_none());
+        assert_eq!(outs[2]["settings"]["user"], "u");
+        assert_eq!(outs[2]["settings"]["pass"], "p");
     }
 }
