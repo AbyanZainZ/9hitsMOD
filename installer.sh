@@ -158,6 +158,8 @@ systemctl stop 9hitsmod.service 2>/dev/null || true
 install -m 755 "$SRC_DIR/target/release/ninehits-mod" "$APP_DIR/bin/ninehits-mod"
 install -m 755 "$SRC_DIR/target/release/may-shim" "$APP_DIR/bin/may-shim"
 if [ "$(realpath "$SRC_DIR")" != "$(realpath "$APP_DIR")" ]; then
+  rm -rf "$APP_DIR/adblock-plugin"
+  mkdir -p "$APP_DIR/adblock-plugin"
   cp -rf "$SRC_DIR/adblock-plugin/." "$APP_DIR/adblock-plugin/"
   cp -rf "$SRC_DIR/scripts/." "$APP_DIR/scripts/"
 fi
@@ -219,6 +221,13 @@ fi
 
 PATCHED_9HITS=0
 if systemctl cat 9hits.service >/dev/null 2>&1; then
+  if [ ! -f "$NINEHITS_DIR/may" ] && [ ! -f "$NINEHITS_DIR/may.orig" ]; then
+    DETECTED_NH_DIR=$(systemctl cat 9hits.service 2>/dev/null \
+      | awk -F= '/^WorkingDirectory=/{gsub(/^-/, "", $2); print $2; exit}' || true)
+    if [ -n "$DETECTED_NH_DIR" ] && [ -d "$DETECTED_NH_DIR" ]; then
+      NINEHITS_DIR="$DETECTED_NH_DIR"
+    fi
+  fi
   log "Patch adblock 9Hits (tahan self-update)"
   mkdir -p /etc/systemd/system/9hits.service.d
   cat > /etc/systemd/system/9hits.service.d/9hitsmod.conf << DROPIN

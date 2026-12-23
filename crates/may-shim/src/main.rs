@@ -30,7 +30,10 @@ pub fn build_child_args(
         return raw_args.to_vec();
     }
 
+    let has_manifest = ext_dir.join("manifest.json").is_file();
+    let ext_str = ext_dir.to_string_lossy();
     let mut out = Vec::with_capacity(raw_args.len() + 2);
+
     if is_linux
         && !raw_args
             .iter()
@@ -39,16 +42,75 @@ pub fn build_child_args(
         out.push(OsString::from("--no-sandbox"));
     }
 
-    let has_load_ext = raw_args
-        .iter()
-        .any(|a| a.to_string_lossy().starts_with("--load-extension"));
-    if !has_load_ext && ext_dir.join("manifest.json").is_file() {
-        let mut flag = OsString::from("--load-extension=");
-        flag.push(ext_dir.as_os_str());
-        out.push(flag);
+    let mut injected_load_ext = false;
+    let mut i = 0;
+    while i < raw_args.len() {
+        let s = raw_args[i].to_string_lossy();
+        if has_manifest && s == "--disable-extensions" {
+            i += 1;
+            continue;
+        }
+        if has_manifest && s.starts_with("--load-extension=") {
+            let val = &s["--load-extension=".len()..];
+            if val.split(',').any(|p| p == ext_str.as_ref()) {
+                out.push(raw_args[i].clone());
+            } else {
+                let mut combined = OsString::from("--load-extension=");
+                if !val.is_empty() {
+                    combined.push(val);
+                    combined.push(",");
+                }
+                combined.push(ext_dir.as_os_str());
+                out.push(combined);
+            }
+            injected_load_ext = true;
+            i += 1;
+            continue;
+        }
+        if has_manifest && s == "--load-extension" && i + 1 < raw_args.len() {
+            let val = raw_args[i + 1].to_string_lossy();
+            let mut combined = OsString::from("--load-extension=");
+            if val.split(',').any(|p| p == ext_str.as_ref()) {
+                combined.push(&raw_args[i + 1]);
+            } else {
+                if !val.is_empty() {
+                    combined.push(&raw_args[i + 1]);
+                    combined.push(",");
+                }
+                combined.push(ext_dir.as_os_str());
+            }
+            out.push(combined);
+            injected_load_ext = true;
+            i += 2;
+            continue;
+        }
+        if has_manifest && s.starts_with("--disable-extensions-except=") {
+            let val = &s["--disable-extensions-except=".len()..];
+            if val.split(',').any(|p| p == ext_str.as_ref()) {
+                out.push(raw_args[i].clone());
+            } else {
+                let mut combined = OsString::from("--disable-extensions-except=");
+                if !val.is_empty() {
+                    combined.push(val);
+                    combined.push(",");
+                }
+                combined.push(ext_dir.as_os_str());
+                out.push(combined);
+            }
+            i += 1;
+            continue;
+        }
+        out.push(raw_args[i].clone());
+        i += 1;
     }
 
-    out.extend(raw_args.iter().cloned());
+    if has_manifest && !injected_load_ext {
+        let mut flag = OsString::from("--load-extension=");
+        flag.push(ext_dir.as_os_str());
+        let insert_at = usize::from(is_linux && out.first().is_some_and(|a| a == "--no-sandbox"));
+        out.insert(insert_at, flag);
+    }
+
     out
 }
 
@@ -153,15 +215,24 @@ mod tests {
     }
 
     #[test]
-    fn preserves_existing_load_extension_flag() {
+    fn appends_to_existing_load_extension_and_strips_disable_flag() {
         let tmp = env::temp_dir().join(format!("may_shim_test_idem_{}", std::process::id()));
         let ext = tmp.join("adblock-plugin");
         fs::create_dir_all(&ext).unwrap();
         fs::write(ext.join("manifest.json"), "{}").unwrap();
 
-        let raw = vec![OsString::from("--load-extension=/custom/ext")];
+        let raw = vec![
+            OsString::from("--disable-extensions"),
+            OsString::from("--load-extension=/custom/ext"),
+        ];
         let res = build_child_args(&tmp, &raw, &ext, false);
-        assert_eq!(res, raw);
+        assert_eq!(
+            res,
+            vec![OsString::from(format!(
+                "--load-extension=/custom/ext,{}",
+                ext.display()
+            ))]
+        );
 
         let _ = fs::remove_dir_all(&tmp);
     }

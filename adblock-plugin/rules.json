@@ -1,28 +1,280 @@
 [
-  { "id": 1, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||doubleclick.net^" } },
-  { "id": 2, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||googlesyndication.com^" } },
-  { "id": 3, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||googleadservices.com^" } },
-  { "id": 4, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||adservice.google.com^" } },
-  { "id": 5, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||pagead2.googlesyndication.com^" } },
-  { "id": 6, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||adnxs.com^" } },
-  { "id": 7, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||popads.net^" } },
-  { "id": 8, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||popcash.net^" } },
-  { "id": 9, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||propellerads.com^" } },
-  { "id": 10, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||adsterra.com^" } },
-  { "id": 11, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||highperformanceformat.com^" } },
-  { "id": 12, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||profitabledisplaynetwork.com^" } },
-  { "id": 13, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||hilltopads.net^" } },
-  { "id": 14, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||mgid.com^" } },
-  { "id": 15, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||taboola.com^" } },
-  { "id": 16, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||outbrain.com^" } },
-  { "id": 17, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||yandex.ru/ads^" } },
-  { "id": 18, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||exoclick.com^" } },
-  { "id": 19, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||juicyads.com^" } },
-  { "id": 20, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||trafficjunky.com^" } },
-  { "id": 21, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "*", "resourceTypes": ["image", "media", "font", "stylesheet", "ping", "csp_report"] } },
-  { "id": 22, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": ".m3u8", "resourceTypes": ["xmlhttprequest", "media", "other"] } },
-  { "id": 23, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": ".mpd", "resourceTypes": ["xmlhttprequest", "media", "other"] } },
-  { "id": 24, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": ".m4s", "resourceTypes": ["xmlhttprequest", "media", "other"] } },
-  { "id": 25, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": ".mp4", "resourceTypes": ["xmlhttprequest", "media", "other"] } },
-  { "id": 26, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": ".webm", "resourceTypes": ["xmlhttprequest", "media", "other"] } }
+  {
+    "id": 1,
+    "priority": 100,
+    "action": { "type": "allow" },
+    "condition": {
+      "requestDomains": ["9hits.com", "localhost", "127.0.0.1"],
+      "resourceTypes": [
+        "main_frame", "sub_frame", "stylesheet", "script", "image", "font",
+        "object", "xmlhttprequest", "ping", "csp_report", "media", "websocket", "other"
+      ]
+    }
+  },
+  {
+    "id": 2,
+    "priority": 100,
+    "action": { "type": "allow" },
+    "condition": {
+      "initiatorDomains": ["9hits.com", "localhost", "127.0.0.1"],
+      "resourceTypes": [
+        "main_frame", "sub_frame", "stylesheet", "script", "image", "font",
+        "object", "xmlhttprequest", "ping", "csp_report", "media", "websocket", "other"
+      ]
+    }
+  },
+  {
+    "id": 3,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": "*",
+      "resourceTypes": ["image", "media", "font", "stylesheet", "object", "ping", "csp_report"],
+      "excludedRequestDomains": ["9hits.com", "localhost", "127.0.0.1"],
+      "excludedInitiatorDomains": ["9hits.com", "localhost", "127.0.0.1"]
+    }
+  },
+  {
+    "id": 4,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": "*",
+      "domainType": "thirdParty",
+      "resourceTypes": ["sub_frame"],
+      "excludedRequestDomains": ["9hits.com", "localhost", "127.0.0.1"],
+      "excludedInitiatorDomains": ["9hits.com", "localhost", "127.0.0.1"]
+    }
+  },
+  {
+    "id": 5,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "requestDomains": [
+        "doubleclick.net",
+        "googlesyndication.com",
+        "googleadservices.com",
+        "adservice.google.com",
+        "pagead2.googlesyndication.com",
+        "googletagservices.com",
+        "googletagmanager.com",
+        "google-analytics.com",
+        "imasdk.googleapis.com",
+        "adnxs.com",
+        "popads.net",
+        "popcash.net",
+        "propellerads.com",
+        "propellerclick.com",
+        "monetag.com",
+        "onclkds.com",
+        "onclickalgo.com",
+        "onclickads.net",
+        "adsterra.com",
+        "highperformanceformat.com",
+        "profitabledisplaynetwork.com",
+        "profitablecpmrate.com",
+        "hilltopads.net",
+        "mgid.com",
+        "taboola.com",
+        "outbrain.com",
+        "revcontent.com",
+        "adskeeper.com",
+        "exoclick.com",
+        "exosrv.com",
+        "realsrv.com",
+        "juicyads.com",
+        "trafficjunky.com",
+        "trafficstars.com",
+        "trafficfactory.biz",
+        "eroadvertising.com",
+        "clickadu.com",
+        "admaven.com",
+        "adcash.com",
+        "galaksion.com",
+        "richads.com",
+        "popmyads.com",
+        "adspyglass.com",
+        "plugrush.com",
+        "1dlvai.com",
+        "cpx24.com",
+        "vafvafnotif.com",
+        "asdfix.com",
+        "hotblavisi.today",
+        "amazon-adsystem.com",
+        "criteo.com",
+        "criteo.net",
+        "pubmatic.com",
+        "rubiconproject.com",
+        "openx.net",
+        "casalemedia.com",
+        "indexww.com",
+        "adsrvr.org",
+        "bidswitch.net",
+        "smartadserver.com",
+        "teads.tv",
+        "yieldmo.com",
+        "33across.com",
+        "sovrn.com",
+        "lijit.com",
+        "sharethrough.com",
+        "triplelift.com",
+        "mediavine.com",
+        "adthrive.com",
+        "ezoic.net",
+        "ezodn.com",
+        "coinzilla.com",
+        "a-ads.com",
+        "bitmedia.io",
+        "cointraffic.io",
+        "bidvertiser.com",
+        "infolinks.com",
+        "chitika.net",
+        "buysellads.com",
+        "carbonads.net",
+        "media.net",
+        "moatads.com",
+        "doubleverify.com",
+        "adsafeprotected.com",
+        "scorecardresearch.com",
+        "quantserve.com",
+        "chartbeat.com",
+        "hotjar.com",
+        "clarity.ms",
+        "connect.facebook.net",
+        "ads-twitter.com",
+        "analytics.tiktok.com",
+        "mc.yandex.ru",
+        "coinhive.com",
+        "coin-hive.com",
+        "cryptoloot.pro",
+        "webminepool.com",
+        "minero.cc",
+        "pushame.com",
+        "notifpush.com",
+        "izooto.com",
+        "onesignal.com"
+      ],
+      "resourceTypes": [
+        "script", "sub_frame", "xmlhttprequest", "websocket", "ping",
+        "image", "media", "font", "stylesheet", "object", "other"
+      ],
+      "excludedInitiatorDomains": ["9hits.com", "localhost", "127.0.0.1"]
+    }
+  },
+  {
+    "id": 6,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": "||yandex.ru/ads^",
+      "resourceTypes": ["script", "sub_frame", "xmlhttprequest", "other"],
+      "excludedInitiatorDomains": ["9hits.com", "localhost", "127.0.0.1"]
+    }
+  },
+  {
+    "id": 7,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": ".m3u8",
+      "resourceTypes": ["xmlhttprequest", "media", "other"],
+      "excludedRequestDomains": ["9hits.com", "localhost", "127.0.0.1"]
+    }
+  },
+  {
+    "id": 8,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": ".mpd",
+      "resourceTypes": ["xmlhttprequest", "media", "other"],
+      "excludedRequestDomains": ["9hits.com", "localhost", "127.0.0.1"]
+    }
+  },
+  {
+    "id": 9,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": ".m4s",
+      "resourceTypes": ["xmlhttprequest", "media", "other"],
+      "excludedRequestDomains": ["9hits.com", "localhost", "127.0.0.1"]
+    }
+  },
+  {
+    "id": 10,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": ".mp4",
+      "resourceTypes": ["xmlhttprequest", "media", "other"],
+      "excludedRequestDomains": ["9hits.com", "localhost", "127.0.0.1"]
+    }
+  },
+  {
+    "id": 11,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": ".webm",
+      "resourceTypes": ["xmlhttprequest", "media", "other"],
+      "excludedRequestDomains": ["9hits.com", "localhost", "127.0.0.1"]
+    }
+  },
+  {
+    "id": 12,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": "/ads/",
+      "domainType": "thirdParty",
+      "resourceTypes": ["script", "sub_frame", "xmlhttprequest"],
+      "excludedRequestDomains": ["9hits.com", "localhost", "127.0.0.1"]
+    }
+  },
+  {
+    "id": 13,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": "/adserver",
+      "domainType": "thirdParty",
+      "resourceTypes": ["script", "sub_frame", "xmlhttprequest"],
+      "excludedRequestDomains": ["9hits.com", "localhost", "127.0.0.1"]
+    }
+  },
+  {
+    "id": 14,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": "/popunder",
+      "domainType": "thirdParty",
+      "resourceTypes": ["script", "sub_frame", "xmlhttprequest"],
+      "excludedRequestDomains": ["9hits.com", "localhost", "127.0.0.1"]
+    }
+  },
+  {
+    "id": 15,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": "/prebid",
+      "domainType": "thirdParty",
+      "resourceTypes": ["script", "sub_frame", "xmlhttprequest"],
+      "excludedRequestDomains": ["9hits.com", "localhost", "127.0.0.1"]
+    }
+  },
+  {
+    "id": 16,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": "pagead/",
+      "domainType": "thirdParty",
+      "resourceTypes": ["script", "sub_frame", "xmlhttprequest"],
+      "excludedRequestDomains": ["9hits.com", "localhost", "127.0.0.1"]
+    }
+  }
 ]

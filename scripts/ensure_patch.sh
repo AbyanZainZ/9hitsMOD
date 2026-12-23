@@ -5,12 +5,27 @@ NINEHITS_DIR="${1:-}"
 PLUGIN_DIR="${2:-/opt/9hitsmod/adblock-plugin}"
 SHIM_BIN="${3:-/opt/9hitsmod/bin/may-shim}"
 
+detect_9hits_dir() {
+  local svc_dir=""
+  if command -v systemctl >/dev/null 2>&1; then
+    svc_dir=$(systemctl cat 9hits.service 2>/dev/null \
+      | awk -F= '/^WorkingDirectory=/{gsub(/^-/, "", $2); print $2; exit}' || true)
+    if [ -n "$svc_dir" ] && { [ -f "$svc_dir/may" ] || [ -f "$svc_dir/may.orig" ]; }; then
+      echo "$svc_dir"
+      return 0
+    fi
+  fi
+  for cand in /opt/9hits /opt/9hits/9hitsv6-linux64 /root/9hits; do
+    if [ -f "$cand/may" ] || [ -f "$cand/may.orig" ]; then
+      echo "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
 if [ -z "$NINEHITS_DIR" ]; then
-  if [ -f "/opt/9hits/may" ] || [ -f "/opt/9hits/may.orig" ]; then
-    NINEHITS_DIR="/opt/9hits"
-  elif [ -f "/opt/9hits/9hitsv6-linux64/may" ] || [ -f "/opt/9hits/9hitsv6-linux64/may.orig" ]; then
-    NINEHITS_DIR="/opt/9hits/9hitsv6-linux64"
-  else
+  if ! NINEHITS_DIR="$(detect_9hits_dir)"; then
     echo "[ERROR] 9Hits directory not found. Pass it as arg 1." >&2
     exit 1
   fi
@@ -27,10 +42,21 @@ if [ ! -d "$PLUGIN_DIR" ] && [ -d "$SCRIPT_DIR/adblock-plugin" ]; then
   cp -rf "$SCRIPT_DIR/adblock-plugin/." "$PLUGIN_DIR/"
 fi
 
+# Always mirror adblock-plugin next to may so manual runs without NINEHITS_ADBLOCK_DIR work too
+if [ -d "$PLUGIN_DIR" ] && [ -f "$PLUGIN_DIR/manifest.json" ]; then
+  LOCAL_PLUGIN="$NINEHITS_DIR/adblock-plugin"
+  if [ "$(realpath -m "$PLUGIN_DIR")" != "$(realpath -m "$LOCAL_PLUGIN")" ]; then
+    rm -rf "$LOCAL_PLUGIN"
+    mkdir -p "$LOCAL_PLUGIN"
+    cp -rf "$PLUGIN_DIR/." "$LOCAL_PLUGIN/"
+  fi
+  rm -rf "$PLUGIN_DIR/_metadata" "$LOCAL_PLUGIN/_metadata" 2>/dev/null || true
+fi
+
 MAY_PATH="$NINEHITS_DIR/may"
 MAY_ORIG="$NINEHITS_DIR/may.orig"
 
-# Detect if upstream may is still an ELF binary (first install or after 9Hits self-update)
+# Detect if file is an ELF binary (upstream may or native may-shim)
 is_elf_binary() {
   local f="$1"
   [ -f "$f" ] || return 1
@@ -39,12 +65,16 @@ is_elf_binary() {
   [ "$magic" = "7f454c46" ]
 }
 
-if [ -x "$SHIM_BIN" ]; then
-  if [ -f "$MAY_PATH" ] && cmp -s "$SHIM_BIN" "$MAY_PATH"; then
+is_our_shim() {
+  local f="$1"
+  [ -f "$f" ] && grep -aqE "NINEHITS_ADBLOCK_DIR|9HITSMOD_MAY_SHIM_V1" "$f"
+}
+
+if [ -x "$SHIM_BIN" ] && is_elf_binary "$SHIM_BIN"; then
+  if [ -f "$MAY_ORIG" ] && [ -f "$MAY_PATH" ] && cmp -s "$SHIM_BIN" "$MAY_PATH"; then
     exit 0
   fi
-  # A file carrying the shim marker is an older shim build; anything else is the real upstream may
-  if [ -f "$MAY_PATH" ] && ! grep -aq "NINEHITS_ADBLOCK_DIR" "$MAY_PATH"; then
+  if [ -f "$MAY_PATH" ] && ! is_our_shim "$MAY_PATH"; then
     mv -f "$MAY_PATH" "$MAY_ORIG"
     chmod +x "$MAY_ORIG"
     echo "[OK] Backed up upstream may -> may.orig"
@@ -59,27 +89,49 @@ if [ -x "$SHIM_BIN" ]; then
   mv -f "$MAY_PATH.new" "$MAY_PATH"
   echo "[OK] Installed native may-shim -> $MAY_PATH"
 else
-  # Fallback bash wrapper if may-shim binary is not present
-  if [ -f "$MAY_PATH" ] && is_elf_binary "$MAY_PATH"; then
+  # Fallback bash wrapper if native Linux may-shim binary is not present
+  if [ -f "$MAY_PATH" ] && is_elf_binary "$MAY_PATH" && ! is_our_shim "$MAY_PATH"; then
     mv -f "$MAY_PATH" "$MAY_ORIG"
     chmod +x "$MAY_ORIG"
+    echo "[OK] Backed up upstream may -> may.orig"
   fi
   if [ ! -f "$MAY_ORIG" ]; then
     echo "[ERROR] may.orig not found in $NINEHITS_DIR" >&2
     exit 1
   fi
-  cat > "$MAY_PATH" << EOF
+  cat > "$MAY_PATH.new" << EOF
 #!/usr/bin/env bash
+# 9HITSMOD_MAY_SHIM_V1
 DIR="\$(cd "\$(dirname "\$0")" && pwd)"
-case "\$*" in
-  *--type=*)
+EXT_DIR="\${NINEHITS_ADBLOCK_DIR:-$PLUGIN_DIR}"
+[ -f "\$EXT_DIR/manifest.json" ] || EXT_DIR="\$DIR/adblock-plugin"
+case " \$* " in
+  *" --type="*)
     exec -a "\$DIR/may" "\$DIR/may.orig" "\$@"
     ;;
   *)
-    exec -a "\$DIR/may" "\$DIR/may.orig" --no-sandbox --load-extension="$PLUGIN_DIR" "\$@"
+    ARGS=()
+    HAS_SANDBOX=0
+    HAS_EXT=0
+    for a in "\$@"; do
+      case "\$a" in
+        --disable-extensions) continue ;;
+        --no-sandbox) HAS_SANDBOX=1; ARGS+=("\$a") ;;
+        --load-extension=*)
+          HAS_EXT=1
+          ARGS+=("\${a},\${EXT_DIR}")
+          ;;
+        *) ARGS+=("\$a") ;;
+      esac
+    done
+    PREFIX=()
+    [ "\$HAS_SANDBOX" -eq 0 ] && PREFIX+=(--no-sandbox)
+    [ "\$HAS_EXT" -eq 0 ] && [ -f "\$EXT_DIR/manifest.json" ] && PREFIX+=(--load-extension="\$EXT_DIR")
+    exec -a "\$DIR/may" "\$DIR/may.orig" "\${PREFIX[@]}" "\${ARGS[@]}"
     ;;
 esac
 EOF
-  chmod +x "$MAY_PATH" "$MAY_ORIG"
+  chmod +x "$MAY_PATH.new" "$MAY_ORIG"
+  mv -f "$MAY_PATH.new" "$MAY_PATH"
   echo "[OK] Installed bash may wrapper -> $MAY_PATH"
 fi
